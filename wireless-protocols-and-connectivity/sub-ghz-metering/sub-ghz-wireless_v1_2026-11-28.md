@@ -141,3 +141,67 @@ A single 5 ms report each minute occupies 300 ms per hour, about 0.0083% of that
 ```
 
 The short receive window costs more charge than the transmission. Doubling TX power to fix missed reports can be the wrong knob if the meter spends most of its charge listening after each attempt. Integrate current at the battery terminals over several complete cycles, including sensor warm-up, flash writes and failed transactions. Measure the minimum voltage during TX with a cold, partly depleted cell. A cell can still have usable charge when its internal resistance makes a radio burst brown out the MCU.
+
+## 7. Wireless M-Bus modes and OMS
+
+EN 13757-4 specifies the wireless link. EN 13757-3 describes application records, and EN 13757-7 deals with transport and security services. OMS selects combinations that meters and collectors can implement together. A purchase order that says only “EN 13757” leaves open the band, mode, payload format and security profile. Ask for the meter's declaration and one example of each telegram the installation needs. [OMS specifications and message examples](https://oms-group.org/en/specification/)
+
+These are representative **meter-to-collector** choices. Chip rates are nominal. Check the specific mode, direction and region for a two-way product. [TI Wireless M-Bus radio measurements and mode tables](https://www.ti.com/lit/an/swra423/swra423.pdf)
+
+| Mode | Example uplink | Effect on the collector |
+|---|---|---|
+| S (stationary) | 868.3 MHz, 32.768 kchip/s, Manchester | Two chips represent one data bit. The S submode determines preamble and timing assumptions. |
+| T (frequent transmit) | 868.95 MHz, 100 kchip/s, 3-out-of-6 | Each four data bits expand to six chips, giving roughly 66.7 kbit/s before frame overhead. |
+| C (compact) | 868.95 MHz, 100 kchip/s, NRZ | The coded bit stream is shorter than a T-mode transmission of the same data. Check support for frame formats A and B. |
+| N (narrowband) | Submodes around 169 MHz | Requires a different front end and antenna. Submode, channel and rate belong in the deployment inventory. |
+
+For S, T and C, suffix **1** denotes a one-way mode and **2** a bidirectional mode. The running example receives periodic transmissions without querying the meter. A T1 receiver preset can see energy from a C1 meter at 868.95 MHz and still deliver zero telegrams. A combined C1/T1 receiver can use their common uplink frequency with separate frame detection and decoding. Verify that the particular firmware can receive both concurrently.
+
+A two-way installation adds another budget. The handheld or fixed collector must transmit in the correct return channel and within the meter's receive window. Being able to hear a meter from the street says little about the downlink if the two directions use different antennas, power levels or interference environments. Put timing-sensitive turnaround in the radio or module firmware. The Linux host can queue a job, then record whether the module completed it inside the requested window.
+
+### What travels in a telegram
+
+A format A frame places a link CRC after the first ten bytes and after each following block of up to sixteen data bytes. The L field excludes itself and those CRCs. Format B uses a different CRC layout and length accounting. A receiver that handles both must identify the format before applying either length rule. Hardware may discard bad blocks and strip all CRC bytes before forwarding a valid telegram. Save the module's framing description with the byte dump. [TI format A block layout](https://www.ti.com/lit/an/swra234a/swra234a.pdf) · [TI format B overview](https://www.ti.com/lit/an/swra423/swra423.pdf)
+
+The link address contains a manufacturer code, identification number, version and device type. Store all four for commissioning. Preserve the printed ID as text so `00123456` survives a trip through a CSV export. A replaceable radio head can have its own serial number on top of a mechanical meter. Confirm which one appears over the air, especially after a head swap.
+
+The first control information (CI) byte after the address tells the decoder how to interpret the next part. An extended link layer, transport header, security fields or application data can follow. Once the link CRC passes, several independent outcomes remain possible. The collector can see an uncommissioned device, have no key for a commissioned device, or decode a valid telegram that contains historical records only. Keep separate counters for those outcomes.
+
+## 8. Decode a water register by hand
+
+Here is a **synthetic** format A telegram as delivered to a host after the receiver has removed the link CRCs. Spaces show field boundaries. It has one record, a short transport header and an invented ID. The manufacturer, version and type are chosen so the public `iperl` driver can interpret the fixture. It represents plaintext for an offline test.
+
+```text
+14 44 AE4C 56341200 68 07  7A 2A 00 0000  04 13 40E20100
+```
+
+| Offset (decimal) | Bytes | Interpretation |
+|---:|---|---|
+| 0 | `14` | L = 20 bytes following the length byte in this CRC-stripped format A telegram. There are 21 bytes in the fixture. |
+| 1 | `44` | Link control, unacknowledged send from the meter (SND-NR). |
+| 2–3 | `AE 4C` | Manufacturer word 0x4CAE. Its three five-bit letter codes are 19, 5, 14, spelling SEN. |
+| 4–7 | `56 34 12 00` | Identification number in packed BCD, least significant byte first. Read the byte pairs in reverse order to get `00123456`. |
+| 8–9 | `68 07` | Device version 0x68, device type 0x07 (water). |
+| 10 | `7A` | Selects the short transport header. |
+| 11–14 | `2A 00 00 00` | Access number 42, status zero, configuration word zero. The record in this example is in the clear. |
+| 15–16 | `04 13` | Data Information Field (DIF) for a four-byte integer, current value, storage 0. Value Information Field (VIF) gives a volume in units of 0.001 m³. |
+| 17–20 | `40 E2 01 00` | Little-endian integer 0x0001E240 = 123456. Multiply by 0.001 m³ for **123.456 m³**, or **123456 L**. |
+
+Three conventions coexist in those bytes. The printed ID is decimal digits in BCD. The register is a binary integer. The manufacturer identifier is a packed sequence of letters. Reversing the whole telegram or passing every field through the same integer conversion silently corrupts at least one of them. For the current register, a ten-litre increase would change the integer from 123456 to 123466 even if the display rounds it to 123.47 m³.
+
+DIF extension bytes can add storage number, tariff and subunit information. VIF extensions qualify a unit or describe another measurement. A meter can send both today's volume and last month's closing volume in one telegram. Match the quantity, scale, storage and function before choosing the field for a dashboard. Compact telegrams can omit record descriptions and rely on a known template. Keep an example long telegram or the manufacturer's documented template for that firmware revision. [M-Bus data records](https://m-bus.com/documentation-wired/06-application-layer) · [Upstream iPERL field definitions](https://github.com/wmbusmeters/wmbusmeters/blob/3.0.0/drivers/src/iperl.xmq)
+
+## 9. Security profiles and meter identity
+
+The receiver's CRC catches transmission errors. A good CRC says the received bits satisfy a public check. Ask two further questions before trusting a protected reading. Which commissioned identity does the message claim, and which cryptographic checks does the selected profile provide? The word “AES” on a data sheet gives too little information to answer either.
+
+| OMS profile | What to expect on the gateway |
+|---|---|
+| A (legacy) | Mode 5 uses AES-128-CBC for payload confidentiality and has no message authentication code at this layer. A decrypted value alone gives limited assurance of origin. |
+| B | Mode 7 uses derived keys with AES-CBC and a truncated CMAC. The receiver needs the provisioned key, the authenticated fields and the profile's counter handling. |
+| D | Mode 10 uses AES-CCM. The receiver must verify the authentication tag before accepting protected data. |
+| C | Mode 13 uses TLS in a bidirectional context. Check the meter and collector declarations when the deployment requires it. |
+
+Record the profile and key version in the meter inventory. Provision keys from the meter operator into the decoder's restricted configuration, with an explicit mapping from the full meter identity. On a verification failure, retain a diagnostic reason and suppress the reading. A key rotation, a changed radio head and a wrong model profile can all first show up as “stopped reporting”, even while the link layer continues accepting frames. [OMS Volume 2, sections 9.1–9.3](https://oms-group.org/wp-content/uploads/2024/10/OMS-Spec_Vol2_Primary_v501_01.pdf)
+
+The one-byte transport access number in section 8 wraps after 256 different values. The same number can also recur in repeated transmissions. Use the dedicated security counters and validation rules required by the profile. For storage retries use a stable observation identifier assigned by the gateway. Those counters and identifiers solve different problems. Limit access to raw or decrypted captures as well as keys, since meter identifiers, timestamps and consumption histories can identify an installation.

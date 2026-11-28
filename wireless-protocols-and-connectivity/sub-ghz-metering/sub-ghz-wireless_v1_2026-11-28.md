@@ -319,3 +319,113 @@ PY
 ```
 
 Now try the ID filter with `00123457` in the normal decode command. You should get zero readings for that fixture. If the correct ID gives a reading offline while the live service stays quiet, the database and host decoder already have a good reference. Compare the bytes coming from the real adapter with the input contract. An I/Q file, a vendor USB envelope, an on-air frame containing block CRCs, and the CRC-stripped hex used here each begin at a different stage. [Tagged decoder source and usage](https://github.com/wmbusmeters/wmbusmeters/tree/3.0.0)
+
+## 12. Store readings and handle retries
+
+A water register is a cumulative total. Adding every received total produces a convincing but meaningless graph. Store the value with its unit, meter identity, source and time. Compute interval consumption by differencing compatible totals from the same meter installation. A missed transmission can still leave you with the correct daily change and less information about when the water was used.
+
+There are two distinct kinds of duplication. The same gateway can retry delivery of one saved observation after a network outage. Two gateways can also hear the same RF burst and produce two real observations. Give a queued observation an ID at capture time and reuse that ID every time the queue forwards it. Keep the receiver metadata from both gateways for RF diagnostics. At the application layer, prefer a meter-provided reading time and register identity when available. Neither a repeated volume nor a one-byte access number can uniquely identify a physical reading over the life of a meter.
+
+### A local SQLite example
+
+Save the following as `store_reading.py` next to `reading.json`. It models a queue consumer for the one water meter on the bench. The first argument identifies the receiver. The second is the observation ID the queue assigned **once**. The third is the saved JSON from section 11. The bench database stores whole litres, which matches the resolution of this register. A meter reporting finer resolution needs a corresponding integer unit or a decimal representation.
+
+```python
+import json
+import sqlite3
+import sys
+from datetime import datetime
+from decimal import Decimal
+from pathlib import Path
+
+receiver, observation, filename = sys.argv[1:]
+reading = json.loads(Path(filename).read_text(), parse_float=Decimal)
+if (reading["meter"], reading["id"]) != ("iperl", "00123456"):
+    raise ValueError("unexpected meter on the bench input")
+
+litres = Decimal(reading["total_m3"]) * 1000
+if not litres.is_finite() or litres < 0 or litres != litres.to_integral_value():
+    raise ValueError("expected a nonnegative whole-litre register")
+received_at = reading["timestamp"]
+# The decoder emits UTC to the second for this input.
+datetime.strptime(received_at, "%Y-%m-%dT%H:%M:%SZ")
+
+row = (receiver, observation, reading["id"], received_at, int(litres))
+with sqlite3.connect("meter.sqlite") as db:
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS observations (
+            receiver TEXT NOT NULL,
+            observation TEXT NOT NULL,
+            meter_id TEXT NOT NULL,
+            received_at TEXT NOT NULL,
+            litres INTEGER NOT NULL,
+            PRIMARY KEY (receiver, observation)
+        )
+    """)
+    db.execute("""
+        INSERT INTO observations VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT (receiver, observation) DO NOTHING
+    """, row)
+    saved = db.execute("""
+        SELECT meter_id, received_at, litres FROM observations
+        WHERE receiver = ? AND observation = ?
+    """, row[:2]).fetchone()
+    if saved != row[2:]:
+        raise ValueError("observation ID reused for a different reading")
+```
+
+On an empty bench database, run the same delivery twice, using the same saved file both times:
+
+```bash
+python3 store_reading.py gateway-a bench-0001 reading.json
+python3 store_reading.py gateway-a bench-0001 reading.json
+python3 - <<'PY'
+import sqlite3
+
+with sqlite3.connect("meter.sqlite") as db:
+    print(db.execute("SELECT meter_id, litres, count(*) FROM observations "
+                     "GROUP BY meter_id, litres").fetchall())
+PY
+```
+
+Expected result: `[('00123456', 123456, 1)]`. Generate a fresh JSON file with a new reception time and it is a different observation. The conflict check also catches a gateway that restarts its queue counter and assigns an old ID to unrelated data. For a fleet, use a durable observation identifier, include the full commissioned meter identity and installation history, and store the decoder version alongside the reading.
+
+### From two totals to one interval
+
+Suppose a consistent register reads 123456 L at 09:00 and 123481 L at 09:15. The interval used 25 L, giving a **mean** flow of 100 L/h over those 15 minutes. That calculation cannot tell whether a tap ran for one minute or fifteen. If only gateway times exist, repeated transmissions and buffering can move the apparent interval boundaries. Label the timestamps you use. Keep a missing interval distinguishable from a measured zero.
+
+A later reading of 8 L from a newly installed meter is a change of series. Retain the old installation's final total and start a fresh baseline. Within one installation, a decreasing counter may indicate a reset, rollover, reordered reports or a register with a different tariff or storage period. Apply a rollover correction only when the modulus and device behavior are documented. Late arrivals can be kept as observations while derived aggregates for their time interval are recomputed.
+
+## 13. Commissioning and field measurements
+
+### Give the bench a denominator
+
+Start with a known transmitting peer. Send or schedule a known number of distinct reports from that peer and count matching valid frames at the receiver. During a conducted test, count the transmitter's successful **radio transmissions**, including their sequence numbers. A host's attempts to enqueue messages can exceed what the radio actually sent. For a closed commercial meter, you may only know the nominal reporting interval. Label the resulting estimate accordingly.
+
+Suppose 1000 distinct reports went out, the adapter accepted 970 distinct messages from that meter, the application decoded 968 of those, and the store committed 965. Link delivery was **97.0%**. Conditional decoder yield was **968/970 = 99.79%**. End-to-end delivery was **96.5%**. Track all three, otherwise a storage outage can send you to the roof to replace an antenna. Count duplicates separately and compare over the same time window, allowing delayed deliveries to drain.
+
+For repeated transmissions, the chance of at least one success in `n` independent attempts with single-attempt delivery probability `p` is `1 − (1 − p)^n`. For three attempts with `p = 0.8` it is 99.2%. All three copies can disappear together behind a closed steel door or under sustained interference. Report the measured distribution of **time to the next usable reading**, especially its worst gaps, alongside packet delivery. That is the quantity a customer waiting for a daily read experiences.
+
+### Site survey
+
+1. Pick one known-good meter and one reference receiver. At the bench, record firmware, selected mode, antenna, enclosure state, power supply and a decoded reference value. Establish how often the meter updates its register and how often it broadcasts it.
+2. Move the meter to its intended position with its cover and cabinet fitted. At the collector, record expected opportunities, valid frames, longest gap and RSSI distribution for successful frames. Make a second run covering an ordinary period of building activity.
+3. Change one variable at a time. Raise or rotate the receive antenna, move the USB cable away from a switching supply, or temporarily operate the receiver on a quiet supply. Log the change time so results can be paired. A/B tests are more informative than two peak RSSI values taken on different days.
+4. Put the installation back in its operating state. Close the meter pit lid, enable the gateway's normal CPU and network workloads and run with the enclosure closed. Record delivery and freshness for the trial period along with weather or site changes relevant to that location.
+5. Disconnect backhaul for one reporting cycle, then restore it. Check the local queue count, the oldest buffered event, and whether draining the queue preserves original reception time and observation ID. Reboot the collector and repeat with the service account.
+
+For each site, keep the meter ID and location in the deployment inventory and use an installation alias in shared test reports. A field sheet should capture enough evidence for the next person to repeat the measurement:
+
+| Site field | Example entry |
+|---|---|
+| Installed equipment | Basement bench meter, C1 uplink, antenna inside closed cabinet, collector on landing |
+| Test conditions | 09:00–12:00 UTC, installed power supply, ordinary network load |
+| Observation window | Number of reports scheduled, how that number was obtained, number heard and decoded |
+| RF and service quality | Median/lower-tail RSSI of valid frames, longest gap, age of last decoded total |
+| Host state | Decoder and radio firmware versions, USB reconnects, clock sync, queue high-water mark |
+
+### Production checks
+
+Save the radio configuration and version used for the reference hardware. An end-of-line test can compare synthesizer offset and packet acceptance at two specified receive levels, one comfortably strong and one close to the product's required sensitivity. Also measure supply current in sleep, TX and any scheduled RX window. A board with the wrong matching components may still exchange packets across a workbench at full power.
+
+For a new transmitter, plan separate measurements for output power, occupied bandwidth, unwanted emissions, access timing and behavior over supply and temperature. Include the production antenna and cable, host emissions and worst-case software traffic. The applicable product standard depends on region and equipment category. In Europe, EN 300 220-2 gives methods and requirements for non-specific SRD equipment within its scope. Check the applicable standard and current Official Journal citation for the product under assessment. [ETSI EN 300 220-2 V3.3.1](https://www.etsi.org/deliver/etsi_en/300200_300299/30022002/03.03.01_60/en_30022002v030301p.pdf)

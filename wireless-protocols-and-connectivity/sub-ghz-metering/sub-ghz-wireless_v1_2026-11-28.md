@@ -1,6 +1,6 @@
 # Sub-GHz Wireless for Embedded Linux Engineers
 
-A water meter in a basement sends a few bytes every few minutes. Upstairs, a Linux gateway has to answer three questions. Did the radio receive the whole frame? Does it belong to the meter installed downstairs? What volume and time should the database record? A green LED on the receiver answers none of them. This note follows one reading from antenna to database and shows where to put a test at each step.
+A water meter in a basement sends a few bytes every few minutes. Upstairs, a Linux gateway has to answer three questions. Did the radio receive the whole frame? Does it belong to the meter installed downstairs? What volume and time should the database record? This note follows one reading from antenna to database and shows where to put a test at each step.
 
 The radio sections also apply to battery sensors and proprietary packet links. They cover OOK and FSK, channel bandwidth, crystal error, antennas, airtime and shared-channel capacity. The metering sections use European Wireless M-Bus (wM-Bus) and the Open Metering System (OMS) as a worked example. LoRa has its own [LoRa and LoRaWAN note](../lora/lora_v1_2026-11-22.md).
 
@@ -8,7 +8,35 @@ The radio sections also apply to battery sensors and proprietary packet links. T
 
 - A Debian/Ubuntu-like Linux board with USB, a development laptop and a meter or meter simulator you manage. The offline examples need no radio.
 - The field example is a fixed collector in France. Frequency tables refer to named regional rules. The radio calculations use explicitly stated assumptions.
-- The example meter identifier, readings and timestamps are invented. Use the model, radio mode, telegram profile and key supplied for the unit you commission.
+- The bench meter identifier and readings are invented. The decoder supplies its own reception timestamp. Use the model, radio mode, telegram profile and key supplied for the unit you commission.
+
+**Verification.** The synthetic FSK calculation, the meter fixture with wmbusmeters 3.0.0 and the SQLite retry example ran on Linux. The link budget uses illustrative values. RF performance, current draw and interoperability require measurements on the selected hardware.
+
+## Table of contents
+
+**Radio fundamentals**
+
+- [1. Choosing the radio and the protocol](#1-choosing-the-radio-and-the-protocol)
+- [2. Example setup](#2-example-setup)
+- [3. Bands and regional rules](#3-bands-and-regional-rules)
+- [4. From RF energy to packet bytes](#4-from-rf-energy-to-packet-bytes)
+- [5. Link budget and antennas](#5-link-budget-and-antennas)
+- [6. Airtime, capacity and battery current](#6-airtime-capacity-and-battery-current)
+
+**Wireless M-Bus and OMS**
+
+- [7. Wireless M-Bus modes and OMS](#7-wireless-m-bus-modes-and-oms)
+- [8. Decode a water register by hand](#8-decode-a-water-register-by-hand)
+- [9. Security profiles and meter identity](#9-security-profiles-and-meter-identity)
+
+**Linux, deployment and debugging**
+
+- [10. Bring up the receiver on Linux](#10-bring-up-the-receiver-on-linux)
+- [11. Run the meter decoder without a radio](#11-run-the-meter-decoder-without-a-radio)
+- [12. Store readings and handle retries](#12-store-readings-and-handle-retries)
+- [13. Commissioning and field measurements](#13-commissioning-and-field-measurements)
+- [14. Troubleshooting by symptom](#14-troubleshooting-by-symptom)
+- [References](#references)
 
 ## 1. Choosing the radio and the protocol
 
@@ -16,7 +44,7 @@ Sub-GHz means a carrier frequency below 1 GHz. Two devices marked “868 MHz” 
 
 | Link | What crosses the air | What Linux receives | Good starting point |
 |---|---|---|---|
-| OOK weather sensor | Bursts whose pulse timing encodes the sensor word | I/Q samples from an SDR, or decoded events from a receiver | Look up the exact model and decoder. Products with the same enclosure can have different radios. |
+| OOK weather sensor | Bursts whose pulse timing encodes the sensor word | In-phase and quadrature (I/Q) samples from a software-defined radio (SDR), or decoded sensor events | Look up the exact model and decoder. Products with the same enclosure can have different radios. |
 | Proprietary 2-FSK or GFSK | Packets with a vendor-defined sync word, length and payload | FIFO bytes from a transceiver or framed messages from a module | Get the packet specification or a known-good development board at each end. |
 | Wireless M-Bus | Meter telegrams using a specified mode and frame format | Telegram bytes plus receiver metadata | Match the meter's mode, application format and security profile to the collector. |
 | LoRaWAN | Uplinks and scheduled downlinks using a regional channel plan | Packets with radio metadata at a gateway, application data at a server | Use the regional parameters, concentrator and network server described in the [LoRa note](../lora/lora_v1_2026-11-22.md). |
@@ -43,11 +71,11 @@ Start with the meter label and its commissioning sheet. Record the model and rev
 | Item | Bench choice | Observable result |
 |---|---|---|
 | Meter | Owner-provisioned water meter with a cumulative register | Photograph the displayed value and unit at a recorded time. Account for the display resolution and update interval. |
-| Collector | USB Wireless M-Bus receiver supporting the selected uplink mode | A valid link frame for the installed meter, with time and receiver identity. RSSI is useful when the adapter provides it. |
+| Collector | USB Wireless M-Bus receiver supporting the selected uplink mode | A valid link frame for the installed meter, with time and receiver identity. Record the received signal strength indicator (RSSI) when available. |
 | Gateway | Linux board with persistent storage and a synchronized clock | A decoded total, its unit, the time the gateway heard it, and any device-supplied measurement time. |
 | Reference input | A single known plaintext telegram in hex | The same meter ID and volume on every offline run, including on a machine with nothing plugged into USB. |
 
-Keep an example at more than one boundary. An I/Q recording exercises tuning, demodulation and framing. A CRC-checked telegram exercises the meter decoder. A decoded JSON line exercises the storage service. During a gateway upgrade, these fixtures localize a regression in minutes. Stripping off receiver headers or link CRCs changes what a fixture can test, so write down the format at the time you save it.
+Keep an example at more than one boundary. An I/Q recording exercises tuning, demodulation and framing. A telegram whose cyclic redundancy check (CRC) passed exercises the meter decoder. A decoded JSON line exercises the storage service. During a gateway upgrade, these fixtures localize a regression in minutes. Stripping off receiver headers or link CRCs changes what a fixture can test, so write down the format at the time you save it.
 
 ## 3. Bands and regional rules
 
@@ -152,7 +180,7 @@ These are representative **meter-to-collector** choices. Chip rates are nominal.
 |---|---|---|
 | S (stationary) | 868.3 MHz, 32.768 kchip/s, Manchester | Two chips represent one data bit. The S submode determines preamble and timing assumptions. |
 | T (frequent transmit) | 868.95 MHz, 100 kchip/s, 3-out-of-6 | Each four data bits expand to six chips, giving roughly 66.7 kbit/s before frame overhead. |
-| C (compact) | 868.95 MHz, 100 kchip/s, NRZ | The coded bit stream is shorter than a T-mode transmission of the same data. Check support for frame formats A and B. |
+| C (compact) | 868.95 MHz, 100 kchip/s, NRZ | At the same chip rate, an NRZ data field occupies two thirds of the airtime of the same field with T-mode line coding. Check support for frame formats A and B. |
 | N (narrowband) | Submodes around 169 MHz | Requires a different front end and antenna. Submode, channel and rate belong in the deployment inventory. |
 
 For S, T and C, suffix **1** denotes a one-way mode and **2** a bidirectional mode. The running example receives periodic transmissions without querying the meter. A T1 receiver preset can see energy from a C1 meter at 868.95 MHz and still deliver zero telegrams. A combined C1/T1 receiver can use their common uplink frequency with separate frame detection and decoding. Verify that the particular firmware can receive both concurrently.
@@ -280,7 +308,7 @@ Next read back the effective modem settings, including the actual crystal assump
 
 ## 11. Run the meter decoder without a radio
 
-Run this on the laptop first. It tests the host-side bytes, driver selection, ID filtering and unit conversion. The only radio-specific artifact it consumes is the invented hex fixture from section 8. Use the `wmbusmeters` binary from release 3.0.0 to reproduce the output. With a package installation, run `wmbusmeters --version` to record what you used. To build that release in a fresh directory on a Debian/Ubuntu-like development machine with Git installed:
+Run this on the laptop first. It tests the host-side bytes, driver selection, ID filtering and unit conversion. The only radio-specific artifact it consumes is the invented hex fixture from section 8. Use the `wmbusmeters` binary from release 3.0.0 to reproduce the output. With a package installation, run `wmbusmeters --version` to record what you used. These build commands assume a fresh directory on a Debian/Ubuntu-like machine with Git installed.
 
 ```bash
 sudo apt-get install build-essential pkg-config libxml2-dev librtlsdr-dev libusb-1.0-0-dev
@@ -374,7 +402,7 @@ with sqlite3.connect("meter.sqlite") as db:
         raise ValueError("observation ID reused for a different reading")
 ```
 
-On an empty bench database, run the same delivery twice, using the same saved file both times:
+Start with an empty bench database. The two invocations deliver the same saved observation.
 
 ```bash
 python3 store_reading.py gateway-a bench-0001 reading.json
@@ -388,7 +416,7 @@ with sqlite3.connect("meter.sqlite") as db:
 PY
 ```
 
-Expected result: `[('00123456', 123456, 1)]`. Generate a fresh JSON file with a new reception time and it is a different observation. The conflict check also catches a gateway that restarts its queue counter and assigns an old ID to unrelated data. For a fleet, use a durable observation identifier, include the full commissioned meter identity and installation history, and store the decoder version alongside the reading.
+The query should return `[('00123456', 123456, 1)]`. Generate a fresh JSON file with a new reception time and it is a different observation. The conflict check also catches a gateway that restarts its queue counter and assigns an old ID to unrelated data. For a fleet, use a durable observation identifier, include the full commissioned meter identity and installation history, and store the decoder version alongside the reading.
 
 ### From two totals to one interval
 
@@ -414,7 +442,7 @@ For repeated transmissions, the chance of at least one success in `n` independen
 4. Put the installation back in its operating state. Close the meter pit lid, enable the gateway's normal CPU and network workloads and run with the enclosure closed. Record delivery and freshness for the trial period along with weather or site changes relevant to that location.
 5. Disconnect backhaul for one reporting cycle, then restore it. Check the local queue count, the oldest buffered event, and whether draining the queue preserves original reception time and observation ID. Reboot the collector and repeat with the service account.
 
-For each site, keep the meter ID and location in the deployment inventory and use an installation alias in shared test reports. A field sheet should capture enough evidence for the next person to repeat the measurement:
+For each site, keep the meter ID and location in the deployment inventory and use an installation alias in shared test reports. Include the conditions someone will need to repeat the measurement.
 
 | Site field | Example entry |
 |---|---|
@@ -429,3 +457,37 @@ For each site, keep the meter ID and location in the deployment inventory and us
 Save the radio configuration and version used for the reference hardware. An end-of-line test can compare synthesizer offset and packet acceptance at two specified receive levels, one comfortably strong and one close to the product's required sensitivity. Also measure supply current in sleep, TX and any scheduled RX window. A board with the wrong matching components may still exchange packets across a workbench at full power.
 
 For a new transmitter, plan separate measurements for output power, occupied bandwidth, unwanted emissions, access timing and behavior over supply and temperature. Include the production antenna and cable, host emissions and worst-case software traffic. The applicable product standard depends on region and equipment category. In Europe, EN 300 220-2 gives methods and requirements for non-specific SRD equipment within its scope. Check the applicable standard and current Official Journal citation for the product under assessment. [ETSI EN 300 220-2 V3.3.1](https://www.etsi.org/deliver/etsi_en/300200_300299/30022002/03.03.01_60/en_30022002v030301p.pdf)
+
+## 14. Troubleshooting by symptom
+
+| What you see | First check | What the result tells you |
+|---|---|---|
+| Adapter absent after boot | Compare `lsusb`, kernel messages and the serial symlink before and after a reconnect. | No USB enumeration points to power, cable or USB host. USB present with no expected port points to the device type, driver or firmware. |
+| Interactive command works, service stays quiet | Check the exact configured path, service user, device access, configured meter ID and last decoder error. | A stable path and a successful read as the service user narrow it to service configuration or output permissions. |
+| SDR waterfall has a strong burst, packet count stays zero | Verify centre frequency, offset, symbol rate, line code, sync and decoder mode. Reduce gain if clipping is visible. | RF energy alone cannot identify the protocol. Start with the transmitting peer's known settings. |
+| Proprietary FSK radios agree on frequency but never deliver payloads | Compare sync word length, on-air bit order, inversion, whitening, fixed/variable length and CRC parameters. | A sync interrupt with CRC failures puts the next measurement after demodulation. A sync interrupt with FIFO overflow points to host service latency. |
+| Meter telegrams arrive, `total_m3` is missing | Run the offline fixture, then inspect the installed meter's CI, protection mode, selected driver and record storage number. | A different telegram type may contain alarms, historical data or a compact format. Treat a missing field as missing data. |
+| Totals differ by exactly 1000× | Inspect VIF, output field suffix and the database unit. Trace one register from bytes to litres. | Applying a litres-to-m³ conversion twice gives a stable but wrong number. |
+| Fixed gateway misses bursts a handheld sees | Compare both collectors at the same location and orientation over the same time window, then swap antennas where compatible. | A problem that follows the antenna points to placement, loss or matching. A problem that follows the board suggests sensitivity, interference or receiver configuration. |
+| Packet delivery falls when another radio or USB device starts | Repeat with fixed wanted-signal level and normal traffic on each interface separately. Log overflow counts and RSSI. | Host overruns, supply noise and RF front-end blocking require different fixes. |
+| Register is flat for a day | Compare last reception, last successful decode, last observation saved and last value change. | Repeated equal values can be genuine. A stale last-seen timestamp indicates a different failure from steady consumption of zero. |
+| Daily consumption jumps after an outage | Read the original observation times, units, queue IDs and meter replacement history. | Duplicated deliveries, reordered totals or differencing across a new meter can each create a jump. |
+
+For a proprietary packet-link fault, a **golden packet** helps both teams reproduce it. For one application payload, record its bytes, the corresponding radio FIFO contents and the bit sequence the test receiver expects after sync. Include one payload containing both `00` and `FF` and a second with a varying pattern. A receiver that accepts a symmetric test word such as `A5` can still have its on-air bit order reversed. A word such as `96` becomes `69` under bit reversal and makes the error visible. Record which fields the radio inserts or discards, in particular the length byte, CRC bytes and appended RSSI/status. A logic analyzer on SPI shows what the host supplied. Only a reference receiver or demodulated recording can show what crossed the air.
+
+For a failing installation, save the board and adapter versions, selected profile, a reference fixture result and counts at each boundary. A field report can say “The adapter accepted 94 of 100 scheduled reports from the bench peer, the decoder produced 94 readings, and the database has 93 distinct observations after the queue drained.”
+
+## References
+
+| When you need to know… | Start here |
+|---|---|
+| Which radio-mode parameters to compare and what a measured packet error rate refers to | [TI AN121, Wireless M-Bus on CC112x/CC120x](https://www.ti.com/lit/an/swra423/swra423.pdf) |
+| Which bytes the radio handles, how its FIFO works and how to qualify sensitivity figures | [TI CC1101 data sheet](https://www.ti.com/lit/ds/symlink/cc1101.pdf) and [TI AN067, format A blocks](https://www.ti.com/lit/an/swra234a/swra234a.pdf) |
+| How OMS profiles fit together and where example messages are published | [OMS specifications, Volume 2 and Annex N](https://oms-group.org/en/specification/) |
+| How to read variable-length application records | [M-Bus application-layer documentation](https://m-bus.com/documentation-wired/06-application-layer) |
+| What a Linux decoder accepts at its input | [wmbusmeters 3.0.0](https://github.com/wmbusmeters/wmbusmeters/tree/3.0.0) and [rtl_433](https://github.com/merbanan/rtl_433) |
+| How to check a particular spectrum rule | [EU SRD decision](https://eur-lex.europa.eu/eli/dec_impl/2025/105/oj/eng), [Arcep frequency portal](https://www.arcep.fr/la-regulation/grands-dossiers-reseaux-mobiles/le-guichet-start-up-et-innovation/le-portail-bandes-libres.html), and US [§15.247](https://www.ecfr.gov/current/title-47/chapter-I/subchapter-A/part-15/subpart-C/section-15.247) and [§15.249](https://www.ecfr.gov/current/title-47/chapter-I/subchapter-A/part-15/subpart-C/section-15.249) |
+
+---
+
+Version 1 · 2026-11-28

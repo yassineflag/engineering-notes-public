@@ -205,3 +205,117 @@ The receiver's CRC catches transmission errors. A good CRC says the received bit
 Record the profile and key version in the meter inventory. Provision keys from the meter operator into the decoder's restricted configuration, with an explicit mapping from the full meter identity. On a verification failure, retain a diagnostic reason and suppress the reading. A key rotation, a changed radio head and a wrong model profile can all first show up as “stopped reporting”, even while the link layer continues accepting frames. [OMS Volume 2, sections 9.1–9.3](https://oms-group.org/wp-content/uploads/2024/10/OMS-Spec_Vol2_Primary_v501_01.pdf)
 
 The one-byte transport access number in section 8 wraps after 256 different values. The same number can also recur in repeated transmissions. Use the dedicated security counters and validation rules required by the profile. For storage retries use a stable observation identifier assigned by the gateway. Those counters and identifiers solve different problems. Limit access to raw or decrypted captures as well as keys, since meter identifiers, timestamps and consumption histories can identify an installation.
+
+## 10. Bring up the receiver on Linux
+
+Choose the interface by the evidence you need. A USB meter adapter with its own modem is convenient for unattended collection. An SDR can show the spectrum and lets you revisit an I/Q file after the bench is gone. A bare transceiver gives control over the receiver settings and puts FIFO service deadlines on the board. These are three different host interfaces even when all three tune to the same frequency.
+
+### USB meter adapter
+
+Below, the example adapter is an IMST iU891A with suitable firmware. On the board, identify its serial symlink and check which account can open it. The commands in this section are hardware examples.
+
+```bash
+lsusb
+ls -l /dev/serial/by-id/
+journalctl -k -b --no-pager | tail -n 40
+```
+
+Unplug and reconnect just the test adapter and compare the two listings. Select its stable path in `/dev/serial/by-id/` and substitute it below. If identical adapters lack individual serial numbers, use a documented USB port path and label the port. In production, give the service account access to the selected device through the distribution's serial group or a scoped udev rule. Check that only one process has the port open. An interactive decoder competing with the service can split the byte stream between readers.
+
+```bash
+# On a board where the service is stopped and this adapter is yours to test
+meter_port=/dev/serial/by-id/REPLACE_WITH_YOUR_RECEIVER
+udevadm info --query=property --name="$meter_port"
+wmbusmeters --listdrivers=iperl
+wmbusmeters --format=json "${meter_port}:iu891a:c1,t1" bench iperl 00123456 NOKEY
+```
+
+The ID and `NOKEY` select the **plaintext test unit**. Substitute the commissioned identity and use a protected meter configuration for a keyed unit. The running process waits for an uplink, so allow several device reporting intervals. A quiet terminal after filtering by meter ID is ambiguous. Compare the adapter's frame count, selected mode and configured ID before moving the antenna. [wmbusmeters 3.0.0 device syntax](https://github.com/wmbusmeters/wmbusmeters/blob/3.0.0/README.md)
+
+For a service installation, the same choices can be placed in the following files. This example assumes the service package has created the output directory and given its service user write access. Set the actual adapter path before starting it.
+
+```ini
+# /etc/wmbusmeters.conf
+device=/dev/serial/by-id/REPLACE_WITH_YOUR_RECEIVER:iu891a:c1,t1
+format=json
+logtelegrams=false
+meterfiles=/var/lib/wmbusmeters/meter_readings
+meterfilesaction=overwrite
+meterfilesnaming=name
+```
+
+```ini
+# /etc/wmbusmeters.d/bench
+name=bench
+driver=iperl
+id=00123456
+key=NOKEY
+```
+
+With `meterfilesaction=overwrite`, the named file gives the last decoded reading. It is useful for checking whether the service and interactive session agree. A historical collector needs an append-only stream or a durable queue. Give keyed meter files read access only to the provisioning account and decoder service. A service with a different serial group or different permissions on the output directory can work from your login and fail at boot.
+
+### SDR on the bench
+
+For a sensor with a documented `rtl_433` decoder, test the demodulator against a short recording of your own sensor. An I/Q file has no inherent tuning, sample-rate or format metadata. The commands below assume an RTL-SDR, a 433.92 MHz bench sensor, interleaved unsigned 8-bit I and Q, and 250,000 complex samples/s. They save about 10 seconds (5 MB). Pick a capture window that includes an expected transmission or a manual measurement on your sensor.
+
+```bash
+rtl_sdr -f 433920000 -s 250000 -n 2500000 bench_433.92M_250k.cu8
+rtl_433 -r bench_433.92M_250k.cu8 -f 433920000 -s 250000 -F json
+```
+
+The first command tunes the physical receiver. The second reads saved samples. Changing its frequency label cannot recover a signal outside the bandwidth originally recorded. If the output is empty, check for a burst in the file, then check your model and decoder enablement in the installed `rtl_433 -R help` output. Select that protocol number with `-R` when isolating the test. USB sample loss, gain set too high, an unsupported sensor revision and a temperature sensor that only transmits once a minute can all look like “no decoder output”. [rtl_433 options and file formats](https://github.com/merbanan/rtl_433) · [Osmocom RTL-SDR](https://osmocom.org/projects/rtl-sdr/wiki)
+
+For Wireless M-Bus the decoder also needs the correct mode, symbol coding and frame format. A dedicated adapter provides telegrams directly. A supported SDR backend, such as `rtlwmbus` in wmbusmeters, adds an I/Q capture and demodulation process. Record which process supplies RSSI and its units. An uncalibrated SDR level in dBFS and a receiver-reported level in dBm cannot share a dBm dashboard axis.
+
+### Bare SPI packet radio
+
+On a board with a CC1101-class transceiver, start with power, reset sequencing, oscillator frequency, chip-select timing and a repeatable register read. Verify the SPI mode and bus voltage against that particular module. The kernel's SPI device inventory helps distinguish a missing device-tree entry from a radio that is present but misconfigured. On a board exposing spidev, a single `SPI_IOC_MESSAGE` can keep CS asserted across the command and response. Separate `write()` and `read()` calls normally release CS between operations. SPI has no device-level acknowledgement, so a successful syscall can still return all ones from an undriven MISO line. [Linux spidev userspace API](https://docs.kernel.org/spi/spidev.html)
+
+```bash
+ls /sys/bus/spi/devices/
+ls -l /dev/spidev*
+```
+
+Next read back the effective modem settings, including the actual crystal assumption, frequency word, channel bandwidth, rate, sync detector, CRC handling and packet-length mode. Map a radio event output to the board's interrupt pin and count FIFO overflows. If the service threshold leaves 32 bytes free at a FIFO input rate of 100 kbit/s, the remaining space fills in about **2.56 ms**. Verify the actual FIFO byte rate after any hardware line decoding. A Python process that works while the desktop is idle can miss that deadline during flash I/O. A radio MCU or kernel driver can drain the FIFO and pass whole frames with status to user space. [TI CC1101 packet handling and FIFO](https://www.ti.com/lit/ds/symlink/cc1101.pdf)
+
+## 11. Run the meter decoder without a radio
+
+Run this on the laptop first. It tests the host-side bytes, driver selection, ID filtering and unit conversion. The only radio-specific artifact it consumes is the invented hex fixture from section 8. Use the `wmbusmeters` binary from release 3.0.0 to reproduce the output. With a package installation, run `wmbusmeters --version` to record what you used. To build that release in a fresh directory on a Debian/Ubuntu-like development machine with Git installed:
+
+```bash
+sudo apt-get install build-essential pkg-config libxml2-dev librtlsdr-dev libusb-1.0-0-dev
+git clone --depth 1 --branch 3.0.0 https://github.com/wmbusmeters/wmbusmeters.git
+cd wmbusmeters
+./configure
+make -j2
+export PATH="$PWD/build:$PATH"
+```
+
+The binary can run from the build tree. Use a scratch directory for the following examples. First ask the analyzer for field boundaries and then use the normal meter-reading path to create one JSON observation.
+
+```bash
+telegram=1444AE4C5634120068077A2A000000041340E20100
+wmbusmeters --analyze=iperl "$telegram"
+wmbusmeters --format=json "$telegram" bench iperl 00123456 NOKEY > reading.json
+python3 -m json.tool reading.json
+```
+
+Look for `id` equal to `"00123456"`, `meter` equal to `"iperl"` and `total_m3` equal to `123.456`. The analyzer should place the DIF at byte 15, VIF at byte 16 and four data bytes beginning at byte 17. The JSON `timestamp` changes each run because the host processed the fixture at a different time. This telegram contains no measurement timestamp.
+
+Use assertions on the fields that the fixture actually fixes. This makes a convenient check after changing CPU architecture, upgrading the decoder or switching how the module frames bytes over USB.
+
+```bash
+python3 - <<'PY'
+import json
+from decimal import Decimal
+from pathlib import Path
+
+reading = json.loads(Path("reading.json").read_text(), parse_float=Decimal)
+assert reading["id"] == "00123456"
+assert reading["meter"] == "iperl"
+assert reading["total_m3"] == Decimal("123.456")
+print("00123456: 123456 L")
+PY
+```
+
+Now try the ID filter with `00123457` in the normal decode command. You should get zero readings for that fixture. If the correct ID gives a reading offline while the live service stays quiet, the database and host decoder already have a good reference. Compare the bytes coming from the real adapter with the input contract. An I/Q file, a vendor USB envelope, an on-air frame containing block CRCs, and the CRC-stripped hex used here each begin at a different stage. [Tagged decoder source and usage](https://github.com/wmbusmeters/wmbusmeters/tree/3.0.0)

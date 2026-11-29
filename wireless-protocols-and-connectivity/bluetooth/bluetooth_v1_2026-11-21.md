@@ -1491,7 +1491,7 @@ For Classic, `l2test` measures raw L2CAP throughput between two Linux machines, 
 A board without a screen or keyboard can only do Just Works, which encrypts the link but lets **anyone in range pair** and use the protected characteristics. For a provisioning service that receives Wi-Fi credentials, that's not enough. Combine:
 
 - **A pairing window:** accept pairing only for a short time after a physical action (button, power cycle sequence). An attacker must be present at that moment.
-- **Out-of-band pairing** where hardware allows it: NFC tag, or a QR code on the device carrying OOB data. The phone app must support it.
+- **Out-of-band pairing** where hardware allows it: NFC tag ([NFC and RFID note](../nfc-rfid/nfc-rfid_v1_2026-11-29.md#15-a-dynamic-tag-for-commissioning)), or a QR code on the device carrying OOB data. The phone app must support it.
 - **Application-level authentication:** a per-device secret printed on a label (QR code), used by the app and the board in a password-authenticated key exchange (SRP, SPAKE2+) over GATT before credentials are accepted, and to encrypt them end to end. ESP-IDF's Wi-Fi provisioning ("security 2") and Matter's commissioning work this way.
 - **Limit what a bond allows:** a phone bonded for provisioning shouldn't stay able to reconfigure the device forever. Remove bonds after provisioning if they aren't needed, cap the number of stored bonds.
 

@@ -1,6 +1,6 @@
 # Linux Kernel Device Drivers for Embedded Linux
 
-How to write, build, load, debug and ship a Linux device driver for an embedded board, from a first module to drivers for real hardware on the device tree: a character device, a platform driver with a GPIO and an interrupt, and an I2C sensor driver that plugs into a kernel subsystem. The board is the BeagleBone Black of the fundamentals notes, so the kernel, the device tree and the module directory are the ones the [kernel note](../fundamentals/03-kernel/kernel_v1_2026-11-10.md) built and installed.
+How to write, build, load, debug and ship a Linux device driver for an embedded board, from a first module to drivers for real hardware on the device tree: a character device, a platform driver with a GPIO and an interrupt, and an I2C sensor driver that plugs into a kernel subsystem. The board is the BeagleBone Black of the fundamentals notes, so the kernel, the device tree and the module directory are the ones the [kernel note](../fundamentals/03-kernel/kernel_v1.2_2026-12-02.md) built and installed.
 
 This note starts where the kernel note's section 15 stops: an out-of-tree `hello.ko` that loads. Configuring and building the kernel itself, the boot and the device tree's role at boot are in the kernel note; the cross-compiler is in [Cross-Compilation and Toolchains](../fundamentals/01-cross-compilation-toolchain/cross-compilation-toolchain_v1.2_2026-12-02.md); packaging a module in an image is in the [Buildroot](../linux-build-systems/buildroot/buildroot_v1_2026-11-15.md) and [Yocto](../linux-build-systems/yocto/yocto_v1_2026-11-14.md) notes. The userspace side of device files (`open`, `read`, `ioctl`, `poll`) belongs to [Linux systems programming](../../linux-systems-programming/).
 
@@ -100,7 +100,7 @@ Three ideas carry the whole note:
 
 ## 2. The example board, the hardware and the development loop
 
-The board is the BeagleBone Black of the [kernel note](../fundamentals/03-kernel/kernel_v1_2026-11-10.md), booting its `zImage`, `am335x-boneblack.dtb` and modules from the SD card. The examples add four parts on a breadboard:
+The board is the BeagleBone Black of the [kernel note](../fundamentals/03-kernel/kernel_v1.2_2026-12-02.md), booting its `zImage`, `am335x-boneblack.dtb` and modules from the SD card. The examples add four parts on a breadboard:
 
 | Part | BeagleBone pin | SoC signal | Used in |
 |---|---|---|---|
@@ -1931,7 +1931,7 @@ Messages in quotes come from the kernel source or from the builds run for this n
 
 ## 23. Not covered here
 
-- **Building, configuring and installing the kernel**, the boot, and the device tree's role at boot: the [kernel note](../fundamentals/03-kernel/kernel_v1_2026-11-10.md).
+- **Building, configuring and installing the kernel**, the boot, and the device tree's role at boot: the [kernel note](../fundamentals/03-kernel/kernel_v1.2_2026-12-02.md).
 - **Packaging out-of-tree modules** in an image: the [Buildroot](../linux-build-systems/buildroot/buildroot_v1_2026-11-15.md) (`kernel-module` infrastructure) and [Yocto](../linux-build-systems/yocto/yocto_v1_2026-11-14.md) (`module` class) notes.
 - **The userspace side** of device files, `poll`, `epoll` and `mmap`: [Linux systems programming](../../linux-systems-programming/).
 - **Network, Wi-Fi and block drivers**: netdev and NAPI, mac80211 and cfg80211, blk-mq. The [networking](../../networking/linux-networking-fundamentals/linux-networking-fundamentals_v1_2026-10-29.md) and [Wi-Fi](../../../wireless-protocols-and-connectivity/wifi/wifi_v1_2026-11-01.md) notes describe those subsystems from the outside.

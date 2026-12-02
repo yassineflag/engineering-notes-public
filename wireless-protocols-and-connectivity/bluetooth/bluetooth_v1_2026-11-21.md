@@ -1405,7 +1405,7 @@ Bluetooth: hci0: BCM4345C5 ... build 0123
 
 In the image: BlueZ (`bluetoothd`, `bluetoothctl`, and `btmon` at least in development builds), D-Bus, the firmware file, and PipeWire only if audio is needed. Yocto adds BlueZ with `bluetooth` in `DISTRO_FEATURES` (the `bluez5` recipe); Buildroot with the `bluez5_utils` package and its sub-options for the client, tools and plugins (see the [Yocto](../../os-and-firmware/embedded-linux/linux-build-systems/yocto/yocto_v1_2026-11-14.md) and [Buildroot](../../os-and-firmware/embedded-linux/linux-build-systems/buildroot/buildroot_v1_2026-11-15.md) notes for adding packages and firmware).
 
-**`/var/lib/bluetooth` must be writable and persistent.** On a read-only root filesystem, bonds vanish at every reboot and every phone has to pair again: put it on the data partition ([rootfs note, read-only root](../../os-and-firmware/embedded-linux/fundamentals/04-rootfs/rootfs_v1_2026-11-11.md#15-read-only-root-and-persistent-data)).
+**`/var/lib/bluetooth` must be writable and persistent.** On a read-only root filesystem, bonds vanish at every reboot and every phone has to pair again: put it on the data partition ([rootfs note, read-only root](../../os-and-firmware/embedded-linux/fundamentals/04-rootfs/rootfs_v1.2_2026-12-02.md#12-read-only-root-and-persistent-data)).
 
 ### Bring-up order
 

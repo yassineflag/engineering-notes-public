@@ -317,7 +317,7 @@ crw-rw-rw-    1 root     root       10, 123 ... /dev/mychar
 
 The `c` is "character device"; `4, 64` is the **major** and **minor** number. The kernel finds the driver from the major (and the minor range it registered), and the driver uses the minor to tell its devices apart. `/proc/devices` lists the registered majors. The kernel stores both in a `dev_t`, built with `MKDEV(major, minor)` and split with `MAJOR()` and `MINOR()`.
 
-Nobody creates these files by hand on a current system. When a driver registers a device with the driver core (`device_create()` or `misc_register()`), the kernel creates the node in **devtmpfs** (mounted on `/dev` by the kernel, `CONFIG_DEVTMPFS_MOUNT`), and sends a uevent so that udev or mdev can fix permissions and add symbolic links ([rootfs note](../fundamentals/04-rootfs/rootfs_v1_2026-11-11.md)).
+Nobody creates these files by hand on a current system. When a driver registers a device with the driver core (`device_create()` or `misc_register()`), the kernel creates the node in **devtmpfs** (mounted on `/dev` by the kernel, `CONFIG_DEVTMPFS_MOUNT`), and sends a uevent so that udev or mdev can fix permissions and add symbolic links ([rootfs note](../fundamentals/04-rootfs/rootfs_v1.2_2026-12-02.md)).
 
 **The shortcut: a misc device.** For a driver that needs one device file, the misc subsystem does all the registration: major 10, a minor chosen dynamically, the `/dev` node, and the class entry under `/sys/class/misc/`. The complete `mychar` driver of sections 5 to 8 registers itself with these lines (**Real**: compiled in the build of section 2):
 

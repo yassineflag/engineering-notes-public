@@ -2,7 +2,7 @@
 
 Buildroot builds a complete embedded Linux system with one configuration file and one `make`: the cross-toolchain, the bootloader, the kernel, the packages, the root filesystem and the card image. This note covers how Buildroot is organized, how to build a first image in QEMU and then for the board, and how to make the system your own in a separate tree that holds your configuration, your board files, a package for your program, kernel and BusyBox fragments and the card layout. It ends with what a product needs: an SDK, reproducible builds, license and vulnerability reports, a read-only root and updates. The board is the BeagleBone Black used in the fundamentals notes.
 
-Each piece that the fundamentals notes build by hand is built here by a Buildroot package: the [toolchain](../../fundamentals/01-cross-compilation-toolchain/cross-compilation-toolchain_v1.2_2026-12-02.md), [U-Boot](../../fundamentals/02-bootloader/bootloader_v1.2_2026-12-02.md), the [kernel](../../fundamentals/03-kernel/kernel_v1.2_2026-12-02.md) and the [root filesystem](../../fundamentals/04-rootfs/rootfs_v1_2026-11-11.md). Section 13 of the rootfs note maps each hand-built piece to a Buildroot option; this note explains where those options go. The [Yocto note](../yocto/yocto_v1_2026-11-14.md) covers the other build system and compares the two (its section 1).
+Each piece that the fundamentals notes build by hand is built here by a Buildroot package: the [toolchain](../../fundamentals/01-cross-compilation-toolchain/cross-compilation-toolchain_v1.2_2026-12-02.md), [U-Boot](../../fundamentals/02-bootloader/bootloader_v1.2_2026-12-02.md), the [kernel](../../fundamentals/03-kernel/kernel_v1.2_2026-12-02.md) and the [root filesystem](../../fundamentals/04-rootfs/rootfs_v1.2_2026-12-02.md). Section 13 of the rootfs note maps each hand-built piece to a Buildroot option; this note explains where those options go. The [Yocto note](../yocto/yocto_v1_2026-11-14.md) covers the other build system and compares the two (its section 1).
 
 **Assumptions:**
 - The release is Buildroot 2025.02, the long-term support (LTS) release, maintained for three years with point releases (2025.02.x). Buildroot also makes a regular release every three months (2026.02, 2026.05...), each maintained for about three months; section 19 explains the choice.
@@ -177,7 +177,7 @@ $ sudo apt-get install git libncurses-dev python3 graphviz python3-matplotlib
 | Time | **Typical**: 20 to 60 minutes for a first small image on 4 to 8 cores; less with an external toolchain | Downloads are a large share of the first build |
 | Network | Several hundred MB to a few GB of source on the first build | Then kept in `dl/` (section 6) |
 
-**Don't build as root.** Buildroot doesn't need root rights: the files of the image get their owners and permissions from tables (section 10) through `fakeroot`, the same tool the rootfs note uses (section 8). A build as root can overwrite files of the build machine if a package's install step is wrong.
+**Don't build as root.** Buildroot doesn't need root rights: the files of the image get their owners and permissions from tables (section 10) through `fakeroot`, the same tool the rootfs note uses (section 7). A build as root can overwrite files of the build machine if a package's install step is wrong.
 
 **Check `PATH`.** Buildroot refuses to start when `PATH` contains the current directory (an empty entry, a `.`, or a trailing `:`) or spaces. Some shell profiles add them.
 
@@ -314,7 +314,7 @@ output/
 |---|---|---|
 | `build/<pkg>-<version>/` | The unpacked, patched source, built in place, with the stamp files | Where to look when a package fails (section 17) |
 | `host/` | The toolchain and host tools; also the base of the SDK (section 16) | `output/host/bin/arm-buildroot-linux-gnueabihf-gcc` |
-| `staging/` | The sysroot: libraries and headers of every package installed with `INSTALL_STAGING` | The "staging tree" of the rootfs note (section 14), made automatically |
+| `staging/` | The sysroot: libraries and headers of every package installed with `INSTALL_STAGING` | The "staging tree" of the rootfs note (section 11), made automatically |
 | `target/` | The root filesystem without headers, static libraries or documentation, and with stripped binaries | Look, don't edit: it's not the image (see below) |
 | `images/` | Kernel, DTBs, bootloader, root filesystem images, the card image | The deliverables |
 
@@ -700,7 +700,7 @@ app -1 app -1 =changeme /home/app /bin/sh - Application user
 | Groups | `-` | Extra groups, separated by commas |
 | Comment | `Application user` | The rest of the line |
 
-A clear-text password in a table ends up in version control: for a product, put a hash (`openssl passwd -6`, rootfs note section 8), or disable password logins.
+A clear-text password in a table ends up in version control: for a product, put a hash (`openssl passwd -6`, rootfs note section 7), or disable password logins.
 
 **Ownership and permissions** of files in the image come from permission tables in the `makedevs` format (`BR2_ROOTFS_DEVICE_TABLE`, default `system/device_table.txt`, which sets `/etc/shadow` and others). Add your own file to the list:
 
@@ -777,7 +777,7 @@ hello: hello.c
 
 The lines inside `define` blocks start with a tab, as in any Makefile. `utils/check-package package/hello/*` checks the formatting against Buildroot's coding style.
 
-`package/hello/S99hello`, a start script in the format of the rootfs note (section 7):
+`package/hello/S99hello`, a start script in the format of the rootfs note (Lab 3):
 
 ```sh
 #!/bin/sh
@@ -957,7 +957,7 @@ A recent U-Boot often needs more host tools than the defconfig of an older Build
 
 ## 13. The card image: genimage
 
-`genimage` builds partition images and a partitioned disk image from a description, without root rights and without loop devices. The rootfs note introduces it (section 11). Buildroot runs it from a post-image script, after the root filesystem images are made.
+`genimage` builds partition images and a partitioned disk image from a description, without root rights and without loop devices. The rootfs note introduces it (Lab 6). Buildroot runs it from a post-image script, after the root filesystem images are made.
 
 `board/bbb/genimage.cfg` (**Illustrative**):
 
@@ -1309,9 +1309,9 @@ It writes `output/pkg-stats.html` and `pkg-stats.json`: for each package, the kn
 | A writable root | `BR2_TARGET_GENERIC_REMOUNT_ROOTFS_RW` off, a squashfs or EROFS root, data on its own partition |
 | Default compiler flags | The Build options menu: stack protector (`BR2_SSP_STRONG`), RELRO (`BR2_RELRO_FULL`), `_FORTIFY_SOURCE` (`BR2_FORTIFY_SOURCE_2` or `_3`), position-independent executables (`BR2_PIC_PIE`) |
 
-`BR2_TARGET_GENERIC_ROOT_PASSWD` accepts a hash; a hash starting with `$` must be written with `$$` in the defconfig, because the value goes through `make`. The rootfs note (section 17) covers the rest: services, file permissions and dm-verity.
+`BR2_TARGET_GENERIC_ROOT_PASSWD` accepts a hash; a hash starting with `$` must be written with `$$` in the defconfig, because the value goes through `make`. The rootfs note (section 14) covers the rest: services, file permissions and dm-verity.
 
-**A read-only root**, with the rootfs note's approach (section 15): turn off the remount, choose a read-only image type, mount writable directories as `tmpfs` or from a data partition in the overlay's `fstab`, and point the files that change (`/etc/resolv.conf`, `/var/lib`) there. Buildroot already makes `/tmp` and `/run` `tmpfs` in its default `fstab`.
+**A read-only root**, with the rootfs note's approach (section 12): turn off the remount, choose a read-only image type, mount writable directories as `tmpfs` or from a data partition in the overlay's `fstab`, and point the files that change (`/etc/resolv.conf`, `/var/lib`) there. Buildroot already makes `/tmp` and `/run` `tmpfs` in its default `fstab`.
 
 **Updates.** Buildroot builds the images; an update framework installs them in the field. Each one is a Buildroot package:
 
@@ -1321,7 +1321,7 @@ It writes `output/pkg-stats.html` and `pkg-stats.json`: for each package, the kn
 | RAUC | `rauc` (and `host-rauc` to make bundles) | A/B slots, signed bundles |
 | Mender | `mender` | A/B with a management server |
 
-The rootfs note (section 16) covers the A/B principle and the bootloader's part in it; the genimage layout of section 13 is the partition side.
+The rootfs note (section 13) covers the A/B principle and the bootloader's part in it; the genimage layout of section 13 is the partition side.
 
 **Size.** A BusyBox image with glibc is **typically** 5 to 10 MiB without kernel modules. To go lower: musl or uClibc-ng in the toolchain, fewer BusyBox applets (fragment), `BR2_STRIP_strip` (on by default), `BR2_OPTIMIZE_S`, only the kernel modules you need, and no locales (`BR2_ENABLE_LOCALE_WHITELIST`). `make graph-size` (section 17) shows where the space goes.
 
@@ -1406,7 +1406,7 @@ Buildroot releases every three months, in February, May, August and November, na
 |---|---|---|
 | Nothing on the serial console | The card doesn't hold `sdcard.img`, or the board booted from eMMC | Write `sdcard.img`, not `rootfs.ext4`; hold S2 (section 7) |
 | U-Boot runs, doesn't start the kernel | No `extlinux.conf` or `uEnv.txt` it reads, or wrong file names in it | `ls mmc 0:1` at the U-Boot prompt; section 13; bootloader note |
-| The kernel boots, no login prompt | `BR2_TARGET_GENERIC_GETTY_PORT` isn't the real console | `ttyS0` (section 10; rootfs note, section 7) |
+| The kernel boots, no login prompt | `BR2_TARGET_GENERIC_GETTY_PORT` isn't the real console | `ttyS0` (section 10; rootfs note, Lab 3) |
 | `VFS: Unable to mount root fs` | `root=` names the wrong partition, or the filesystem isn't in the kernel | `mmcblk0p2` for the SD card (section 13); kernel note, section 13 |
 | `can't run '/etc/init.d/rcS'` or `/sbin/init` not found | The image doesn't match the init choice, or the root partition holds an old image | Rewrite the card; check `BR2_INIT_*` (section 10) |
 | `root` can't log in | Root login off, or a password hash written with a single `$` | Section 18 |

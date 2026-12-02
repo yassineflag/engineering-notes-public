@@ -33,7 +33,7 @@ Every note aims to be practical, so you'll find configs and commands you can reu
 - [Buildroot for Embedded Linux](os-and-firmware/embedded-linux/linux-build-systems/buildroot/buildroot_v1_2026-11-15.md)
 - [The Yocto Project for Embedded Linux](os-and-firmware/embedded-linux/linux-build-systems/yocto/yocto_v1_2026-11-14.md)
 - [Software-Defined Radio: HackRF One and GNU Radio](hardware/sdr/sdr_v1_2026-11-12.md)
-- [Root Filesystems for Embedded Linux](os-and-firmware/embedded-linux/fundamentals/04-rootfs/rootfs_v1_2026-11-11.md)
+- [Root Filesystems](os-and-firmware/embedded-linux/fundamentals/04-rootfs/rootfs_v1.2_2026-12-02.md)
 - [The Linux Kernel](os-and-firmware/embedded-linux/fundamentals/03-kernel/kernel_v1.2_2026-12-02.md)
 - [Bootloaders: U-Boot](os-and-firmware/embedded-linux/fundamentals/02-bootloader/bootloader_v1.2_2026-12-02.md)
 - [Cross-Compilation and Toolchains](os-and-firmware/embedded-linux/fundamentals/01-cross-compilation-toolchain/cross-compilation-toolchain_v1.2_2026-12-02.md)

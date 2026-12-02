@@ -2,7 +2,7 @@
 
 A beginner's path from power-on to a running Linux kernel: what a bootloader does, how to build U-Boot, how to use its command line in QEMU, and how to put it on a BeagleBone Black or a Raspberry Pi 4.
 
-**You need:** the PC, toolchains and settings files from the [cross-compilation note](../01-cross-compilation-toolchain/cross-compilation-toolchain_v2_2026-11-08.md) (sections 3 and 4). No board is needed until section 9. For a board, you also need a 3.3 V USB-to-serial cable.
+**You need:** the PC, toolchains and settings files from the [cross-compilation note](../01-cross-compilation-toolchain/cross-compilation-toolchain_v1.2_2026-12-02.md) (sections 3 and 4). No board is needed until section 9. For a board, you also need a 3.3 V USB-to-serial cable.
 
 **How to read it:**
 - **Parts 1 and 2 are essential.** Read them in order and type the commands.

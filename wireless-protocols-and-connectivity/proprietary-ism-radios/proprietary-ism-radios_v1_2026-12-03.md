@@ -350,7 +350,7 @@ Indoors, path loss exponent 3 (rule of thumb):   40.2 + 30·log10(d) = 85   → 
 Indoors with a 15 dB fade margin:        40.2 + 30·log10(d) = 70   →  d ≈ 10 m
 ```
 
-The greenhouse is 18 m from the board through an outside wall and a window: that is outside the 10 m of the last line, so the example setup either moves the receiver, adds a directional antenna on the board's side, or accepts more retries. Section 15 measures it with the retry counters instead of guessing.
+The greenhouse is 18 m from the board through an outside wall and a window: that is outside the 10 m of the last line, so the example setup either moves the receiver, adds a directional antenna on the board's side, or accepts more retries. Section 15 measures it (lost counters at the gateway, retry counts from a test transmitter) instead of guessing.
 
 At 868 MHz the same calculation starts 9 dB lower (20·log10(868) − 27.55 = 31.2 dB at 1 m) with antennas of the same gain, and walls and vegetation absorb less. This is why Z-Wave, EnOcean and the telemetry radios live below 1 GHz.
 
@@ -1246,5 +1246,652 @@ The order of checks matters: cheap checks first (length, type, known node, count
 | Supervision of silent nodes, logging of MIC failures | Jamming and attacks become visible |
 | Read-out protection on, debug port locked in production | Keys stay in the device |
 | A version field | Change the format or the keys later |
+
+---
+
+## 14. Host architectures: SPI transceiver, co-processor, module or SDR
+
+### Four ways to put the radio on the board
+
+| Architecture | Examples | Who runs the protocol's timing | Linux side | Good for | Weak at |
+|---|---|---|---|---|---|
+| **Bare transceiver on SPI** | nRF24L01+, CC2500, SX1280 | The chip for packets and ACKs; Linux for everything else | spidev + libgpiod from user space, or a kernel driver | Low-rate sensors to a gateway, prototypes, lowest cost | Microsecond scheduling, hopping, high packet rates |
+| **Radio SoC as co-processor** | nRF52840 dongle with ESB firmware, Z-Wave stick, EnOcean USB 300, ANT stick | The SoC's firmware | A serial port (USB CDC or UART) with a framed protocol | Anything with timing, a vendor ecosystem, robustness | Firmware to build, update and keep compatible |
+| **Module with its own link** | SiK, XBee | The module | A serial port: transparent bytes or API frames | Range, quick results, certified modules | Flexibility, cost per node |
+| **SDR** | RTL-SDR, HackRF | The host's DSP | librtlsdr, SoapySDR, GNU Radio, URH | Analysis, reverse engineering, receiving many protocols | Power, cost, transmit legality; not a product radio |
+
+### What the kernel provides
+
+Little, and that is normal for this note:
+- **No subsystem** for nRF24, CC2500 or SX1280 packet radios in mainline. The kernel's IEEE 802.15.4 subsystem ([Zigbee note, section 13](../802-15-4-zigbee-thread/zigbee_v1_2026-12-01.md#13-linux-and-802154-the-kernel-subsystem-adapters-and-host-stacks)) is for 802.15.4 transceivers only. Out-of-tree drivers for the nRF24L01+ exist; user space over spidev is the usual path and the one used here.
+- **USB serial drivers** for the co-processors and modules: `cdc_acm` (most modern sticks, the nRF52840 dongle, 800-series Z-Wave sticks), `cp210x`, `ftdi_sio` and `ch341` for sticks with a USB-UART bridge.
+- **HID drivers** for wireless keyboard receivers (`hid-logitech-dj` and friends, section 12).
+- `spidev`, the GPIO character device (libgpiod), and for SDRs the `dvb_usb_rtl28xxu` driver that must be kept away from the RTL-SDR (blacklist it, as the [SDR note](../../hardware/sdr/sdr_v1_2026-11-12.md) shows).
+
+### Serial devices: names, permissions and ModemManager
+
+Every co-processor and module in the example setup is a serial port; four of them on one board means `/dev/ttyACM0` and `/dev/ttyUSB0` will change with the order of enumeration. Use the stable links in `/dev/serial/by-id/`, or add your own:
+
+```text
+# /etc/udev/rules.d/60-ism-radios.rules   (illustrative: read the IDs with `udevadm info /dev/ttyACM0`)
+# Z-Wave controller (CDC ACM)
+SUBSYSTEM=="tty", ATTRS{idVendor}=="xxxx", ATTRS{idProduct}=="yyyy", SYMLINK+="zwave", GROUP="dialout", MODE="0660", ENV{ID_MM_DEVICE_IGNORE}="1"
+# EnOcean USB 300 (FTDI bridge: match its serial number too)
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6001", ATTRS{serial}=="<serial>", SYMLINK+="enocean", GROUP="dialout", MODE="0660", ENV{ID_MM_DEVICE_IGNORE}="1"
+# SiK radio (FTDI or CP210x bridge, depending on the module)
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6015", ATTRS{serial}=="<serial>", SYMLINK+="sik", GROUP="dialout", MODE="0660", ENV{ID_MM_DEVICE_IGNORE}="1"
+# nRF52840 ESB co-processor (your firmware's own VID:PID, section 16)
+SUBSYSTEM=="tty", ATTRS{idVendor}=="xxxx", ATTRS{idProduct}=="zzzz", SYMLINK+="esb", GROUP="dialout", MODE="0660", ENV{ID_MM_DEVICE_IGNORE}="1"
+```
+
+```bash
+# udevadm control --reload && udevadm trigger --subsystem-match=tty
+# ls -l /dev/zwave /dev/enocean /dev/sik /dev/esb
+```
+
+- **ModemManager** probes new serial ports with AT commands to find modems. A probe sent to a Z-Wave stick, an EnOcean gateway or a SiK radio is at best ignored, at worst changes a setting (`+++` and `AT` are SiK's own command syntax). `ID_MM_DEVICE_IGNORE` keeps it away; on a board without modems, disable ModemManager.
+- Generic FTDI or CP210x bridges share vendor and product IDs between unrelated products: match the serial number too.
+- One serial port, **one program**: the Z-Wave stick belongs to Z-Wave JS, the EnOcean gateway to its gateway service. Stop the service before poking at the port by hand (sections 17 and 18).
+
+### Timing in user space
+
+A Linux process wakes up on an interrupt in tens to hundreds of microseconds, with occasional delays of milliseconds under load (rule of thumb on a non-RT kernel). What that means for an nRF24L01+ PRX:
+- The **ACK is sent by the chip**, 130 µs after the packet, whatever Linux is doing. User-space latency doesn't break the link protocol.
+- The **RX FIFO holds 3 packets**. With auto-acknowledgment on, a PRX whose FIFO is full doesn't acknowledge, so the PTX retries: a slow host costs retries and battery, not silent loss, until the PTX runs out of retries.
+- At three sensors and one packet a minute each, none of this matters. At 200 sensors or a stream, the board needs a co-processor (section 16).
+- Things user space can't do well: frequency hopping in step with a transmitter, answering within a fixed slot, ACK payloads that depend on the packet just received.
+
+---
+
+## 15. An nRF24L01+ gateway in user space
+
+### Wiring
+
+| Module pin | Board | Notes |
+|---|---|---|
+| VCC | 3.3 V | Not 5 V. Add 10 µF and 100 nF at the module's pins; PA+LNA modules need their own 3.3 V regulator (section 5) |
+| GND | GND | |
+| CSN | SPI0 CS0 | Handled by the SPI controller |
+| SCK, MOSI, MISO | SPI0 | Short wires; 4 MHz is plenty for this traffic |
+| CE | A GPIO (line 25 of `gpiochip0` in the examples) | Output, driven by the gateway |
+| IRQ | A GPIO (line 24 of `gpiochip0`) | Input, falling edge |
+
+Declare the SPI device as in the [UWB note's wiring section](../uwb/uwb_v1_2026-11-26.md): a node with a placeholder compatible under the SPI controller, then `spidev` bound with `driver_override` (**Illustrative**):
+
+```dts
+&spi0 {
+	status = "okay";
+
+	radio@0 {
+		compatible = "example,nrf24l01p";	/* placeholder: spidev attached through driver_override */
+		reg = <0>;
+		spi-max-frequency = <4000000>;
+	};
+};
+```
+
+```bash
+# echo spidev > /sys/bus/spi/devices/spi0.0/driver_override
+# echo spi0.0 > /sys/bus/spi/drivers/spidev/bind
+# ls -l /dev/spidev0.0
+# gpioinfo gpiochip0 | grep -E 'line +2[45]:'      # the CE and IRQ lines are free
+```
+
+Give the gateway's user access to the SPI device and the GPIO chip through a group instead of running it as root:
+
+```text
+# /etc/udev/rules.d/61-nrf24.rules
+SUBSYSTEM=="spidev", KERNEL=="spidev0.0", GROUP="radio", MODE="0660"
+SUBSYSTEM=="gpio", KERNEL=="gpiochip0", GROUP="radio", MODE="0660"
+```
+
+### A minimal driver
+
+Illustrative Python 3 with `python3-spidev` and the libgpiod 2.x bindings (`python3-libgpiod` or `pip install gpiod`). It implements only what the gateway needs: probe, PRX configuration, receive, a PTX send for link tests, and an energy scan.
+
+```python
+#!/usr/bin/env python3
+"""nrf24.py: minimal nRF24L01+ driver over spidev and libgpiod (illustrative)."""
+import time
+from datetime import timedelta
+
+import gpiod
+import spidev
+from gpiod.line import Direction, Edge, Value
+
+# Registers (section 7)
+CONFIG, EN_AA, EN_RXADDR, SETUP_AW, SETUP_RETR, RF_CH, RF_SETUP, STATUS = range(8)
+OBSERVE_TX, RPD, RX_ADDR_P0, RX_ADDR_P1, TX_ADDR = 0x08, 0x09, 0x0A, 0x0B, 0x10
+FIFO_STATUS, DYNPD, FEATURE = 0x17, 0x1C, 0x1D
+# Commands
+R_REGISTER, W_REGISTER, R_RX_PAYLOAD, W_TX_PAYLOAD = 0x00, 0x20, 0x61, 0xA0
+FLUSH_TX, FLUSH_RX, R_RX_PL_WID, NOP = 0xE1, 0xE2, 0x60, 0xFF
+# STATUS bits
+RX_DR, TX_DS, MAX_RT = 0x40, 0x20, 0x10
+
+RATE_1M, RATE_2M, RATE_250K = 0x00, 0x08, 0x20
+PWR_0DBM = 0x06
+
+
+class NRF24Error(Exception):
+    pass
+
+
+class NRF24:
+    def __init__(self, bus=0, dev=0, chip="/dev/gpiochip0", ce=25, irq=24, hz=4_000_000):
+        self.spi = spidev.SpiDev()
+        self.spi.open(bus, dev)
+        self.spi.mode = 0
+        self.spi.max_speed_hz = hz
+        self._ce = ce
+        self._irq = irq
+        self.ce = gpiod.request_lines(chip, consumer="nrf24-ce", config={
+            ce: gpiod.LineSettings(direction=Direction.OUTPUT, output_value=Value.INACTIVE)})
+        self.irq = gpiod.request_lines(chip, consumer="nrf24-irq", config={
+            irq: gpiod.LineSettings(direction=Direction.INPUT, edge_detection=Edge.FALLING)})
+
+    # --- SPI primitives: one xfer2() keeps CSN low for the whole command -----------
+    def _xfer(self, data):
+        return self.spi.xfer2(list(data))
+
+    def read_reg(self, reg, n=1):
+        r = self._xfer([R_REGISTER | reg] + [NOP] * n)
+        return r[1] if n == 1 else bytes(r[1:])
+
+    def write_reg(self, reg, value):
+        data = [value] if isinstance(value, int) else list(value)
+        self._xfer([W_REGISTER | reg] + data)
+
+    def write_check(self, reg, value):
+        """Write, read back, and fail loudly: the cheapest test of wiring and power."""
+        self.write_reg(reg, value)
+        n = 1 if isinstance(value, int) else len(value)
+        got = self.read_reg(reg, n)
+        if got != (value if n == 1 else bytes(value)):
+            raise NRF24Error(f"register {reg:#04x}: wrote {value!r}, read {got!r}")
+
+    def command(self, cmd):
+        return self._xfer([cmd])[0]            # every command returns STATUS
+
+    def set_ce(self, on):
+        self.ce.set_value(self._ce, Value.ACTIVE if on else Value.INACTIVE)
+
+    # --- Bring-up ----------------------------------------------------------------
+    def probe(self):
+        """True if a chip answers. All 00 or all FF means no chip, no power or no MISO."""
+        try:
+            self.write_check(SETUP_AW, 0x01)
+            self.write_check(SETUP_AW, 0x03)
+        except NRF24Error:
+            return False
+        return True
+
+    def _common(self, channel, rate):
+        if not 0 <= channel <= 82:
+            raise ValueError("stay inside 2400 to 2483.5 MHz (section 4)")
+        self.set_ce(False)
+        self.write_check(CONFIG, 0x0E)         # CRC on, 2 bytes, PWR_UP, PTX for now
+        time.sleep(0.002)                      # 1.5 ms crystal start-up
+        self.write_check(SETUP_AW, 0x03)       # 5-byte addresses
+        self.write_check(RF_CH, channel)
+        self.write_check(RF_SETUP, rate | PWR_0DBM)
+        self.write_check(FEATURE, 0x04)        # EN_DPL
+        self.write_reg(STATUS, RX_DR | TX_DS | MAX_RT)
+        self.command(FLUSH_RX)
+        self.command(FLUSH_TX)
+
+    def configure_prx(self, channel, address, rate=RATE_1M):
+        """Listen on pipe 1. address: 5 bytes in SPI order (least significant byte first)."""
+        self._common(channel, rate)
+        self.write_check(RX_ADDR_P1, address)
+        self.write_check(EN_RXADDR, 0x02)
+        self.write_check(EN_AA, 0x02)
+        self.write_check(DYNPD, 0x02)
+        self.write_check(CONFIG, 0x0F)         # PRIM_RX
+        self.set_ce(True)                      # listening 130 µs later
+
+    def configure_ptx(self, channel, address, rate=RATE_1M, ard=1, arc=15):
+        """Send to address with auto-ACK: pipe 0 receives the ACK on the same address."""
+        self._common(channel, rate)
+        self.write_check(TX_ADDR, address)
+        self.write_check(RX_ADDR_P0, address)
+        self.write_check(EN_RXADDR, 0x01)
+        self.write_check(EN_AA, 0x01)
+        self.write_check(DYNPD, 0x01)
+        self.write_check(SETUP_RETR, (ard << 4) | arc)   # (ard + 1) × 250 µs, arc retries
+
+    # --- Data ----------------------------------------------------------------------
+    def wait_irq(self, timeout_s):
+        if self.irq.wait_edge_events(timedelta(seconds=timeout_s)):
+            self.irq.read_edge_events()
+            return True
+        return False
+
+    def receive(self):
+        """Drain the RX FIFO. Yields (pipe, payload). Also called after a timeout,
+        so a missed edge only delays packets."""
+        while True:
+            status = self.command(NOP)
+            pipe = (status >> 1) & 0x07
+            if pipe == 0x07:                   # RX FIFO empty
+                break
+            width = self._xfer([R_RX_PL_WID, NOP])[1]
+            if width == 0 or width > 32:       # > 32: the data sheet says flush; this protocol never sends 0
+                self.command(FLUSH_RX)
+                break
+            data = bytes(self._xfer([R_RX_PAYLOAD] + [NOP] * width)[1:])
+            yield pipe, data
+        self.write_reg(STATUS, RX_DR)
+
+    def send(self, payload, timeout_s=0.1):
+        """PTX: send one payload, return the retry count. Raises on MAX_RT."""
+        self._xfer([W_TX_PAYLOAD] + list(payload))
+        self.set_ce(True)
+        time.sleep(0.00002)                    # CE pulse > 10 µs
+        self.set_ce(False)
+        self.wait_irq(timeout_s)
+        status = self.command(NOP)
+        retries = self.read_reg(OBSERVE_TX) & 0x0F
+        self.write_reg(STATUS, RX_DR | TX_DS | MAX_RT)
+        if status & MAX_RT:
+            self.command(FLUSH_TX)             # otherwise the chip never sends again
+            raise NRF24Error(f"no ACK after {retries} retries")
+        if not status & TX_DS:
+            self.command(FLUSH_TX)
+            raise NRF24Error("no TX interrupt: check CE and IRQ wiring")
+        return retries
+
+    def scan(self, channels=range(0, 83), samples=200):
+        """Energy scan: fraction of samples with RPD set (> -64 dBm), per channel."""
+        self.write_reg(CONFIG, 0x0F)
+        result = {}
+        for ch in channels:
+            self.set_ce(False)
+            self.write_reg(RF_CH, ch)
+            self.set_ce(True)
+            time.sleep(0.0002)                 # settle
+            hits = 0
+            for _ in range(samples):
+                hits += self.read_reg(RPD) & 1
+                time.sleep(0.0005)
+            result[ch] = hits / samples
+        self.set_ce(False)
+        return result
+
+    def close(self):
+        self.set_ce(False)
+        self.write_reg(CONFIG, 0x08)           # power down
+        self.ce.release()
+        self.irq.release()
+        self.spi.close()
+```
+
+### First contact
+
+```bash
+$ python3 -c 'import nrf24; r = nrf24.NRF24(); print("chip:", r.probe()); r.close()'
+chip: True
+$ python3 - <<'PY'
+import nrf24
+r = nrf24.NRF24()
+r.probe()
+r._common(78, nrf24.RATE_1M)
+busy = r.scan(range(0, 83), samples=100)
+for ch, f in busy.items():
+    if f > 0.05:
+        print(f"{2400 + ch} MHz  {f:.0%}")
+r.close()
+PY
+```
+
+`False` at the first command with both `00` or both `FF` read back points to wiring (MISO, CSN), power or the wrong SPI device; a value that reads back with some bits wrong points to a marginal supply or too long wires at too high a clock. The scan prints the busy channels; repeat it at different times of day before trusting channel 78 (section 6).
+
+### The gateway service
+
+The gateway ties sections 13 and 15 together: receive, verify, store counters, publish to MQTT, watch for silent nodes. Illustrative, with `paho-mqtt` 2.x:
+
+```python
+#!/usr/bin/env python3
+"""nrf24-gateway.py: greenhouse sensors -> MQTT (illustrative)."""
+import json
+import logging
+import os
+import signal
+import time
+from pathlib import Path
+
+import paho.mqtt.client as mqtt
+
+import greenhouse_frame as gf
+import nrf24
+
+CHANNEL = 78
+ADDRESS = bytes.fromhex("b4d2f0a1c3")        # SPI order; on air C3 A1 F0 D2 B4 (placeholder)
+KEY_FILE = Path("/etc/nrf24-gateway/master.key")          # 16 bytes, mode 0600
+STATE = Path("/var/lib/nrf24-gateway/counters.json")      # {"4e520001": 3072, ...}
+NODE_PERIOD_S = 60
+OFFLINE_AFTER = 5 * NODE_PERIOD_S
+
+log = logging.getLogger("nrf24-gateway")
+
+
+def load_state():
+    data = json.loads(STATE.read_text())
+    return {int(k, 16): v for k, v in data.items()}
+
+
+def save_state(counters):
+    tmp = STATE.with_suffix(".tmp")
+    with open(tmp, "w") as f:
+        json.dump({f"{k:08x}": v for k, v in counters.items()}, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, STATE)                      # atomic: never a half-written file
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    master = KEY_FILE.read_bytes()
+    counters = load_state()                     # the nodes taught in at production
+    last_seen = {n: 0.0 for n in counters}
+    online = {n: False for n in counters}
+    stats = {"frames": 0, "rejected": 0}
+
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="nrf24-gateway")
+    client.will_set("greenhouse/gateway/status", "offline", qos=1, retain=True)
+    client.connect("localhost", 1883)
+    client.loop_start()
+    client.publish("greenhouse/gateway/status", "online", qos=1, retain=True)
+
+    radio = nrf24.NRF24()
+    if not radio.probe():
+        raise SystemExit("nRF24L01+ not responding")
+    radio.configure_prx(CHANNEL, ADDRESS)
+
+    running = True
+    def stop(*_):
+        nonlocal running
+        running = False
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+
+    next_check = time.monotonic()
+    while running:
+        radio.wait_irq(1.0)
+        for pipe, payload in radio.receive():
+            stats["frames"] += 1
+            try:
+                reading = gf.decode(payload, master, counters)
+            except gf.FrameError as e:
+                stats["rejected"] += 1
+                log.warning("pipe %d: %s", pipe, e)
+                continue
+            save_state(counters)                # before publishing: no replay after a crash
+            node = int(reading["node"], 16)
+            last_seen[node] = time.monotonic()
+            if not online[node]:
+                online[node] = True
+                client.publish(f"greenhouse/{reading['node']}/availability", "online",
+                               qos=1, retain=True)
+            client.publish(f"greenhouse/{reading['node']}/state", json.dumps(reading), qos=1)
+
+        now = time.monotonic()
+        if now >= next_check:                   # supervision (section 13)
+            next_check = now + 30
+            for node, seen in last_seen.items():
+                if online[node] and now - seen > OFFLINE_AFTER:
+                    online[node] = False
+                    client.publish(f"greenhouse/{node:08x}/availability", "offline",
+                                   qos=1, retain=True)
+            client.publish("greenhouse/gateway/stats", json.dumps(stats))
+
+    radio.close()
+    client.publish("greenhouse/gateway/status", "offline", qos=1, retain=True)
+    client.loop_stop()
+    client.disconnect()
+
+
+if __name__ == "__main__":
+    main()
+```
+
+Watch it:
+
+```bash
+$ mosquitto_sub -h 192.168.10.21 -t 'greenhouse/#' -v
+greenhouse/gateway/status online
+greenhouse/4e520001/availability online
+greenhouse/4e520001/state {"node": "4e520001", "counter": 3072, "temperature_c": 21.37, ...}
+```
+
+**Measuring the link without guessing** (section 5):
+- **Lost frames** after all retries: gaps in a node's counter sequence. Count them per node per day; the counter increments for every attempt the node makes, so a gap of one is one frame that never got through.
+- **Retries**: the PRX can't see them. Put a second module on the laptop in PTX mode (`configure_ptx()` and `send()` above, with the PRX's address), place it where the sensor is, and log the retry count of a few hundred packets. Mostly 0 is a good link; regular retries mean the sensor's battery pays for it. A v2 frame could carry the node's own `ARC_CNT` of its previous packet.
+- **Energy**: rerun the scan near the sensor's location.
+
+### Running it as a service
+
+```ini
+# /etc/systemd/system/nrf24-gateway.service
+[Unit]
+Description=nRF24L01+ greenhouse gateway
+After=network-online.target mosquitto.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nrf24gw
+Group=nrf24gw
+SupplementaryGroups=radio
+ExecStartPre=+/bin/sh -c 'echo spidev > /sys/bus/spi/devices/spi0.0/driver_override; echo spi0.0 > /sys/bus/spi/drivers/spidev/bind || true'
+ExecStart=/usr/bin/python3 /opt/nrf24-gateway/nrf24-gateway.py
+WorkingDirectory=/opt/nrf24-gateway
+StateDirectory=nrf24-gateway
+ConfigurationDirectory=nrf24-gateway
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+DeviceAllow=/dev/spidev0.0 rw
+DeviceAllow=/dev/gpiochip0 rw
+DevicePolicy=closed
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
+```
+
+The `+` in front of `ExecStartPre` runs that line as root (the service user can't write to sysfs); a udev rule that binds `spidev` when the SPI device appears does the same without it. `StateDirectory` gives the service `/var/lib/nrf24-gateway` writable under `ProtectSystem=strict`.
+
+**Alternatives to this driver:** the **RF24** C++ library (with its Linux SPIDEV or other drivers) and its Python wrapper **pyRF24** are complete and widely used, with network and mesh layers on top (RF24Network, RF24Mesh). Their defaults (5-byte addresses, channel 76, 1 Mb/s, CRC-16, 32-byte static payloads) differ from this note's settings: configure both ends explicitly.
+
+---
+
+## 16. An ESB co-processor on USB
+
+### Why move the radio to a microcontroller
+
+When the gateway needs microsecond timing (hopping, slot schedules, ACK payloads built from the packet just received), high packet rates, or a radio that isn't a clone of unknown quality, put an nRF52840 (a USB dongle costs little more than a module) between the board and the air. The dongle runs ESB; the board exchanges **whole packets** over USB.
+
+```mermaid
+flowchart LR
+    s["Sensors<br/>nRF24L01+ PTX"] -.ESB, ch 78.-> d["nRF52840 dongle<br/>ESB PRX firmware<br/>queue, timestamps, RSSI"]
+    d -- "USB CDC ACM<br/>COBS frames" --> g["Board: gateway<br/>same decode and MQTT<br/>as section 15"]
+```
+
+### A host protocol for the dongle
+
+Design it once, carefully: it will outlive several firmware versions.
+
+```text
+Frame on the wire:   COBS( type │ seq │ body │ CRC-16 ) 00
+  COBS (consistent overhead byte stuffing) removes every 00 byte, so 00 marks the end of a frame:
+  a lost byte costs one frame, and the reader resynchronizes at the next 00.
+  The CRC (CRC-16/CCITT over type, seq and body) catches what USB doesn't: a UART variant, firmware bugs.
+```
+
+| Type | Direction | Body |
+|---|---|---|
+| `01` HELLO | Dongle → host | Protocol version, firmware version, radio settings: sent at start and on request |
+| `02` CONFIG | Host → dongle | Channel, rate, addresses, pipes; answered by a HELLO |
+| `10` RX | Dongle → host | Pipe, RSSI (−dBm), PID, timestamp (µs, 32 bits), length, payload |
+| `11` RX_DROPPED | Dongle → host | Number of packets dropped because the host was slow |
+| `20` TX | Host → dongle | Pipe, NO_ACK flag, payload (or an ACK payload to queue for a pipe) |
+| `21` TX_RESULT | Dongle → host | `seq` of the TX, success or failure, retries |
+| `7F` LOG | Dongle → host | Text, for debugging |
+
+- A **version** in HELLO lets the host refuse a dongle it doesn't understand.
+- **Timestamps from the dongle**, not from the host's reception time: USB batches packets.
+- Counting **drops** on the dongle side makes a slow host visible.
+
+### The firmware, in outline
+
+Illustrative C for the nRF Connect SDK (Zephyr) and its ESB library; it is the shape of the program, not a complete project (the high-frequency clock start, USB device initialization and the COBS encoder depend on the SDK version and are left out):
+
+```c
+/* main.c: ESB PRX that forwards packets to the host (illustrative outline). */
+#include <zephyr/kernel.h>
+#include <zephyr/drivers/uart.h>
+#include <esb.h>
+
+K_MSGQ_DEFINE(rx_q, sizeof(struct esb_payload), 32, 4);
+static atomic_t dropped;
+
+static void esb_handler(const struct esb_evt *evt)
+{
+	struct esb_payload rx;
+
+	if (evt->evt_id == ESB_EVENT_RX_RECEIVED) {
+		while (esb_read_rx_payload(&rx) == 0) {
+			if (k_msgq_put(&rx_q, &rx, K_NO_WAIT) != 0) {
+				atomic_inc(&dropped);	/* host too slow: count, don't block */
+			}
+		}
+	}
+}
+
+static int radio_init(void)
+{
+	/* nRF24 address on air C3 A1 F0 D2 B4: prefix = B4 (the byte the nRF24 sends last),
+	 * base = the other four. Check the byte order against a known nRF24 (section 8). */
+	static const uint8_t base0[4] = {0xE7, 0xE7, 0xE7, 0xE7};	/* pipe 0 unused */
+	static const uint8_t base1[4] = {0xD2, 0xF0, 0xA1, 0xC3};
+	static const uint8_t prefixes[2] = {0xE7, 0xB4};
+	struct esb_config cfg = ESB_DEFAULT_CONFIG;
+	int err;
+
+	cfg.protocol = ESB_PROTOCOL_ESB_DPL;	/* dynamic payload length, nRF24 compatible */
+	cfg.mode = ESB_MODE_PRX;
+	cfg.bitrate = ESB_BITRATE_1MBPS;
+	cfg.crc = ESB_CRC_16BIT;
+	cfg.event_handler = esb_handler;
+	cfg.selective_auto_ack = true;
+
+	err = esb_init(&cfg);
+	if (!err) err = esb_set_base_address_0(base0);
+	if (!err) err = esb_set_base_address_1(base1);
+	if (!err) err = esb_set_prefixes(prefixes, ARRAY_SIZE(prefixes));
+	if (!err) err = esb_set_rf_channel(78);
+	if (!err) err = esb_start_rx();
+	return err;
+}
+
+int main(void)
+{
+	struct esb_payload rx;
+
+	/* start the HF crystal, enable USB, send HELLO: see the SDK's ESB and CDC ACM samples */
+	if (radio_init()) {
+		return 0;
+	}
+	for (;;) {
+		k_msgq_get(&rx_q, &rx, K_FOREVER);
+		/* frame: type 0x10, seq, pipe, rssi, pid, timestamp, length, data; CRC; COBS; 00 */
+		send_rx_frame(&rx, k_cyc_to_us_floor32(k_cycle_get_32()));
+		send_drop_count_if_changed(atomic_get(&dropped));
+	}
+}
+```
+
+Build it from the nRF Connect SDK's ESB sample (`samples/esb/prx`) and a CDC ACM sample. Give the USB device **your own VID:PID or a product string** the udev rule can match: Zephyr's samples use a test VID:PID meant only for development. Update the dongle's firmware with its bootloader (the nRF52840 dongle has a USB DFU bootloader; production designs use MCUboot): keep the update path part of the design.
+
+### The host side
+
+The gateway of section 15 only changes its radio backend. Illustrative, with `pyserial`:
+
+```python
+#!/usr/bin/env python3
+"""esb_dongle.py: read RX frames from the ESB co-processor (illustrative)."""
+import struct
+
+import serial
+
+T_HELLO, T_RX, T_RX_DROPPED, T_LOG = 0x01, 0x10, 0x11, 0x7F
+RX_HEAD = struct.Struct("<BBBIB")        # pipe, rssi, pid, timestamp_us, length
+
+
+def cobs_decode(data: bytes) -> bytes:
+    out = bytearray()
+    i = 0
+    while i < len(data):
+        code = data[i]
+        if code == 0 or i + code > len(data):      # a block can't run past the frame
+            raise ValueError("bad COBS frame")
+        out += data[i + 1:i + code]
+        i += code
+        if code < 0xFF and i < len(data):
+            out.append(0)
+    return bytes(out)
+
+
+def crc16_ccitt(data: bytes, crc: int = 0xFFFF) -> int:
+    for b in data:
+        crc ^= b << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
+    return crc
+
+
+class EsbDongle:
+    def __init__(self, port="/dev/esb"):
+        self.ser = serial.Serial(port, 115200, timeout=1.0)   # the rate is ignored by CDC ACM
+        self.buf = bytearray()
+
+    def frames(self):
+        """Yield (type, seq, body) for every valid frame; drop corrupt ones."""
+        while True:
+            chunk = self.ser.read(256)
+            if not chunk:
+                yield None                  # timeout: lets the caller do supervision
+                continue
+            self.buf += chunk
+            while (end := self.buf.find(0)) >= 0:
+                raw, self.buf = bytes(self.buf[:end]), self.buf[end + 1:]
+                try:
+                    frame = cobs_decode(raw)
+                except ValueError:
+                    continue
+                if len(frame) < 4 or crc16_ccitt(frame[:-2]) != int.from_bytes(frame[-2:], "little"):
+                    continue
+                yield frame[0], frame[1], frame[2:-2]
+
+    def receive(self):
+        """Same interface as NRF24.receive(), plus RSSI and the dongle's timestamp."""
+        for item in self.frames():
+            if item is None:
+                return
+            ftype, _seq, body = item
+            if ftype == T_RX:
+                pipe, rssi, pid, ts_us, length = RX_HEAD.unpack_from(body)
+                yield pipe, body[RX_HEAD.size:RX_HEAD.size + length], -rssi, ts_us
+            elif ftype == T_RX_DROPPED:
+                print("dongle dropped", int.from_bytes(body[:4], "little"), "packets")
+            elif ftype == T_HELLO:
+                print("dongle:", body.hex(" "))
+```
+
+The CRC's byte order and the COBS details are part of the protocol definition: write them in the protocol document, and test the encoder in the firmware against the decoder on the host with fixed vectors (the empty frame, a frame full of `00`, a frame of 254 and 255 non-zero bytes).
 
 ---

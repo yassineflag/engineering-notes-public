@@ -1895,3 +1895,460 @@ class EsbDongle:
 The CRC's byte order and the COBS details are part of the protocol definition: write them in the protocol document, and test the encoder in the firmware against the decoder on the host with fixed vectors (the empty frame, a frame full of `00`, a frame of 254 and 255 non-zero bytes).
 
 ---
+
+## 17. Z-Wave JS and EnOcean ESP3 on Linux
+
+### Z-Wave: run Z-Wave JS UI
+
+Don't write a Z-Wave controller: inclusion, S2 key exchange, nonce handling, routing, retries, sleeping nodes and thousands of device quirks are a lot of code. **Z-Wave JS** (a Node.js driver) is the open-source host stack on Linux; **Z-Wave JS UI** wraps it with a web interface, an MQTT gateway and the WebSocket server that Home Assistant's Z-Wave integration connects to. Run it in a container next to Mosquitto (**Illustrative**; pin the image to the version you tested):
+
+```yaml
+# /opt/zwave/compose.yaml
+services:
+  zwave-js-ui:
+    image: zwavejs/zwave-js-ui:<version>
+    restart: unless-stopped
+    environment:
+      - TZ=Europe/Paris
+      - SESSION_SECRET=<random string>
+    devices:
+      - /dev/zwave:/dev/zwave             # the udev symlink of section 14
+    volumes:
+      - ./store:/usr/src/app/store         # settings, keys, node names, NVM backups
+    ports:
+      - "8091:8091"                        # web interface
+      - "127.0.0.1:3000:3000"              # Z-Wave JS server (Home Assistant), local only
+```
+
+```bash
+# cd /opt/zwave && docker compose up -d && docker compose logs -f
+```
+
+First configuration, in the web interface on port 8091 (Settings):
+
+| Setting | Value | Why |
+|---|---|---|
+| Serial port | `/dev/zwave` | The stable name, not `/dev/ttyACM0` |
+| Security keys | S0 Legacy, S2 Unauthenticated, S2 Authenticated, S2 Access Control (and the Long Range keys) | Generate random 16-byte keys **once**; they are the network. Copy them to a password manager now |
+| RF region | Europe | Must match the controller hardware and the devices (section 9) |
+| MQTT gateway | Broker `192.168.10.21:1883`, prefix `zwave`, node names in topics | For the automation below |
+| Authentication of the web interface | On | The interface can unlock the door |
+
+**Including the lock and the plug:**
+1. Controller → **Include** → default (S2 when supported). Put the device in inclusion mode (its button sequence, from the manual).
+2. The interface shows the requested security classes; grant **S2 Access Control** to the lock, **S2 Authenticated** to the plug.
+3. Enter the **DSK PIN**: the first five digits printed on the device or its QR code. With **SmartStart**, scan the QR code into the provisioning list instead, and power the device.
+4. Wait for the **interview** to finish (battery devices: wake them up repeatedly).
+5. Check the node's **security class** in the node list: a lock that ended up with S0 or none is the downgrade of section 9. Exclude it and include it again.
+
+**MQTT.** Topics follow the gateway settings; with node names and command class names in topics, the plug's switch is something like:
+
+```bash
+$ mosquitto_sub -h 192.168.10.21 -t 'zwave/#' -v
+zwave/greenhouse_plug/switch_binary/endpoint_0/currentValue {"time":1764835200000,"value":false}
+$ mosquitto_pub -h 192.168.10.21 -t 'zwave/greenhouse_plug/switch_binary/endpoint_0/targetValue/set' -m true
+```
+
+With numeric topics the same value is `zwave/3/37/0/currentValue` (node 3, command class `0x25` = 37, endpoint 0). Read the gateway's documentation for your version: the topic shape is configurable.
+
+**What to back up:**
+- The **store** directory: settings, **security keys**, node names and locations.
+- An **NVM backup** of the controller (Controller → Backup NVM): Home ID, node table and routes live in the stick, not on the board. With both, a new stick of a compatible series restores the network without including the devices again; Z-Wave JS converts NVM formats between series where it can.
+- Without the keys, every S2 device has to be excluded and included again.
+
+**Talking to the stick by hand** is for debugging only, with Z-Wave JS UI stopped (one program per port). Illustrative Python, reading the Home ID with `MemoryGetId` (section 9):
+
+```python
+#!/usr/bin/env python3
+"""zw_memory_get_id.py: read the Home ID and node ID of a Z-Wave controller (illustrative)."""
+import serial
+
+SOF, ACK, NAK, CAN = 0x01, 0x06, 0x15, 0x18
+
+
+def checksum(body: bytes) -> int:
+    c = 0xFF
+    for b in body:
+        c ^= b
+    return c
+
+
+def frame(func: int, data: bytes = b"") -> bytes:
+    body = bytes([len(data) + 3, 0x00, func]) + data      # LEN, REQUEST, FUNC, data
+    return bytes([SOF]) + body + bytes([checksum(body)])
+
+
+def read_frame(ser) -> bytes:
+    while (b := ser.read(1)) and b[0] != SOF:
+        pass                                              # skip stray ACKs and noise
+    length = ser.read(1)[0]
+    rest = ser.read(length)                               # TYPE, FUNC, data, CHK
+    body = bytes([length]) + rest[:-1]
+    if checksum(body) != rest[-1]:
+        ser.write(bytes([NAK]))
+        raise IOError("bad checksum")
+    ser.write(bytes([ACK]))
+    return rest[:-1]                                      # TYPE, FUNC, data
+
+
+with serial.Serial("/dev/zwave", 115200, timeout=2) as ser:
+    ser.write(bytes([NAK]))                               # resynchronize a confused stick
+    ser.write(frame(0x20))                                # 01 03 00 20 DC
+    if ser.read(1) != bytes([ACK]):
+        raise SystemExit("no ACK: wrong port, wrong rate, or another program owns it")
+    resp = read_frame(ser)                                # 01 20 <home id 4> <node id>
+    print(f"Home ID {resp[2:6].hex()}, controller node {resp[6]}")
+```
+
+### EnOcean: a gateway in Python
+
+Home Assistant, openHAB and FHEM have EnOcean integrations, and the Python `enocean` package parses ESP3. A small gateway of your own is also reasonable: ESP3 is simple, and you control the teach-in table. Illustrative, with `pyserial` and `paho-mqtt` 2.x:
+
+```python
+#!/usr/bin/env python3
+"""enocean-gateway.py: EnOcean ESP3 -> MQTT for taught-in senders (illustrative)."""
+import json
+
+import paho.mqtt.client as mqtt
+import serial
+
+
+def _crc8_table():
+    table = []
+    for i in range(256):
+        c = i
+        for _ in range(8):
+            c = ((c << 1) ^ 0x07) & 0xFF if c & 0x80 else (c << 1) & 0xFF
+        table.append(c)
+    return table
+
+
+CRC8 = _crc8_table()
+
+
+def crc8(data: bytes) -> int:
+    c = 0
+    for b in data:
+        c = CRC8[c ^ b]
+    return c
+
+
+def esp3(ptype: int, data: bytes, opt: bytes = b"") -> bytes:
+    header = len(data).to_bytes(2, "big") + bytes([len(opt), ptype])
+    return b"\x55" + header + bytes([crc8(header)]) + data + opt + bytes([crc8(data + opt)])
+
+
+def read_packets(ser):
+    """Yield (packet type, data, optional data). Resynchronize on any CRC error."""
+    buf = bytearray()
+    while True:
+        buf += ser.read(64)
+        while True:
+            start = buf.find(0x55)
+            if start < 0:
+                buf.clear()
+                break
+            del buf[:start]
+            if len(buf) < 6:
+                break
+            header = bytes(buf[1:5])
+            if crc8(header) != buf[5]:
+                del buf[0]                     # not a real sync byte
+                continue
+            dlen, olen, ptype = int.from_bytes(header[:2], "big"), header[2], header[3]
+            total = 6 + dlen + olen + 1
+            if len(buf) < total:
+                break
+            body = bytes(buf[6:6 + dlen + olen])
+            if crc8(body) == buf[total - 1]:
+                yield ptype, body[:dlen], body[dlen:]
+            del buf[:total]
+
+
+# Teach-in table: sender ID -> (EEP, name). Filled when a device is taught in.
+TAUGHT = {
+    "051a2b3c": ("F6-02-01", "greenhouse_rocker"),
+    "0410aa01": ("D5-00-01", "greenhouse_vent"),
+    "0410aa02": ("A5-02-05", "greenhouse_air"),
+}
+ROCKER = {0: "AI", 1: "A0", 2: "BI", 3: "B0"}
+
+
+def decode(eep: str, rorg: int, payload: bytes, status: int):
+    if eep == "F6-02-01" and rorg == 0xF6:
+        d = payload[0]
+        if d & 0x10:                           # EB: energy bow pressed
+            return {"button": ROCKER[d >> 5], "pressed": True}
+        return {"pressed": False}
+    if eep == "D5-00-01" and rorg == 0xD5:
+        if not payload[0] & 0x08:
+            return {"teach_in": True}
+        return {"contact": "closed" if payload[0] & 0x01 else "open"}
+    if eep == "A5-02-05" and rorg == 0xA5:
+        db3, db2, db1, db0 = payload
+        if not db0 & 0x08:
+            return {"teach_in": True}
+        return {"temperature_c": round((255 - db1) * 40 / 255, 1)}
+    return None
+
+
+def main():
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="enocean-gateway")
+    client.connect("localhost", 1883)
+    client.loop_start()
+    with serial.Serial("/dev/enocean", 57600, timeout=0.1) as ser:
+        ser.write(esp3(0x05, b"\x08"))         # CO_RD_IDBASE: 55 00 01 00 05 70 08 38
+        for ptype, data, opt in read_packets(ser):
+            if ptype == 0x02 and len(data) >= 5:
+                print("response", data[0], "base ID", data[1:5].hex())
+                continue
+            if ptype != 0x01 or len(data) < 6:  # RADIO_ERP1 only
+                continue
+            rorg, payload, sender, status = data[0], data[1:-5], data[-5:-1].hex(), data[-1]
+            dbm = -opt[5] if len(opt) >= 6 else None
+            if sender not in TAUGHT:
+                print(f"unknown sender {sender} RORG {rorg:02X} {payload.hex()} {dbm} dBm")
+                continue                       # the teach-in step: add it to TAUGHT by hand
+            eep, name = TAUGHT[sender]
+            value = decode(eep, rorg, payload, status)
+            if value is not None:
+                value["rssi_dbm"] = dbm
+                client.publish(f"enocean/{name}/state", json.dumps(value), qos=1)
+
+
+if __name__ == "__main__":
+    main()
+```
+
+**The rocker drives the Z-Wave plug.** The automation can live anywhere that speaks MQTT; for this setup, a few lines (illustrative):
+
+```python
+import json
+import paho.mqtt.client as mqtt
+
+TARGET = "zwave/greenhouse_plug/switch_binary/endpoint_0/targetValue/set"
+
+def on_message(client, userdata, msg):
+    ev = json.loads(msg.payload)
+    if ev.get("pressed") and ev.get("button") in ("AI", "A0"):
+        client.publish(TARGET, "true" if ev["button"] == "AI" else "false", qos=1)
+
+c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="greenhouse-light")
+c.on_message = on_message
+c.connect("localhost", 1883)
+c.subscribe("enocean/greenhouse_rocker/state", qos=1)
+c.loop_forever()
+```
+
+A battery-less switch, an EnOcean receiver, MQTT and an S2-secured Z-Wave plug: three vendors and two radios, and the weakest link is the first one, a rocker telegram anybody can replay (section 10). For a light, accept it; for a door, use secure EnOcean devices.
+
+**Sending to EnOcean actuators.** To switch an EnOcean relay from the gateway, teach the relay to one of the gateway's base IDs (read with `CO_RD_IDBASE`), then send an ERP1 telegram from that ID: `esp3(0x01, bytes([0xF6, 0x30]) + base_id + bytes([0x30]), bytes([0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00]))` for a press, followed by the release. The optional data of a transmitted telegram is the number of sub-telegrams (3), the destination (broadcast), `FF` for the signal strength and the security level.
+
+---
+
+## 18. SiK, XBee and ANT from Linux
+
+### SiK: configure the pair, then use it as a serial port
+
+Stop whatever uses the port, then talk to the local radio with a terminal (`picocom -b 57600 /dev/sik`). The escape sequence `+++` must be surrounded by about one second of silence and is typed without Enter:
+
+```text
++++                         → OK                              (command mode)
+ATI                         → SiK 2.x on HM-TRP               (firmware and board)
+ATI5                        → S0:FORMAT=25 S1:SERIAL_SPEED=57 S2:AIR_SPEED=64 S3:NETID=25 S4:TXPOWER=20 ...
+RTI5                        → the same for the remote radio, over the air
+RTS4=10                     → OK   remote first: change it while the link still works
+RTS11=10                    → OK   duty cycle 10 %
+RT&W                        → OK   save on the remote
+RTZ                                reboot the remote
+ATS4=10                     → OK
+ATS11=10                    → OK
+AT&W                        → OK
+ATZ                                reboot the local radio; the link comes back with the new settings
+```
+
+Change parameters that the two ends must share (`NETID`, `AIR_SPEED`, frequencies, channels, `ECC`) on the **remote first**, then locally: the other way round loses the remote until someone walks to it. `AT&T=RSSI` prints RSSI reports while linked; `ATI7` shows link statistics on recent firmware.
+
+**Using the link.** It is a serial port with a few properties that break some protocols:
+- **Timing is not preserved.** SiK packetizes bytes. **Modbus RTU**, which frames messages by 3.5 character times of silence, breaks across it; use Modbus ASCII, a length-prefixed framing, or a protocol with its own delimiters.
+- **Throughput** is below the air rate: TDM, half duplex, ECC and the duty cycle take their share. At 64 kb/s air rate and a 10 % duty cycle, plan for a few hundred bytes per second.
+- **No security** in the classic firmware (some forks and commercial versions add AES): authenticate the pump commands at the application level as in section 13.
+
+A line protocol for the pump controller with a CRC, read in Python (illustrative):
+
+```python
+import binascii
+import serial
+
+with serial.Serial("/dev/sik", 57600, timeout=5) as link:
+    msg = b"GET STATUS"
+    link.write(msg + b"*" + b"%08x" % binascii.crc32(msg) + b"\n")
+    line = link.readline().rstrip(b"\n")                 # b'STATUS pump=off level=37*9a3c...'
+    body, _, crc = line.rpartition(b"*")
+    if crc and int(crc, 16) == binascii.crc32(body):
+        print(body.decode())
+```
+
+### XBee: API frames with digi-xbee
+
+Put the modules in API mode (`AP=1`) with XCTU or AT commands, then use Digi's Python library (`pip install digi-xbee`), which builds and parses frames (illustrative):
+
+```python
+from digi.xbee.devices import XBeeDevice
+
+dev = XBeeDevice("/dev/xbee", 9600)
+dev.open()
+print("local:", dev.get_64bit_addr(), dev.get_node_id())
+
+def on_data(msg):
+    print(msg.remote_device.get_64bit_addr(), msg.timestamp, msg.data)
+
+dev.add_data_received_callback(on_data)
+dev.send_data_broadcast(b"hello from the board")
+input("receiving, press Enter to stop\n")
+dev.close()
+```
+
+Or build frames yourself; the checksum and the escaping are the parts that go wrong:
+
+```python
+def xbee_frame(frame_data: bytes, escaped: bool = False) -> bytes:
+    raw = len(frame_data).to_bytes(2, "big") + frame_data + bytes([0xFF - (sum(frame_data) & 0xFF)])
+    if escaped:                                          # AP=2
+        out = bytearray()
+        for b in raw:
+            if b in (0x7E, 0x7D, 0x11, 0x13):
+                out += bytes([0x7D, b ^ 0x20])
+            else:
+                out.append(b)
+        raw = bytes(out)
+    return b"\x7e" + raw
+
+assert xbee_frame(bytes([0x08, 0x01]) + b"NI") == bytes.fromhex("7e 00 04 08 01 4e 49 5f")
+```
+
+### ANT+: read a heart rate strap
+
+An ANT USB-m or USB2 stick (vendor ID `0fcf`) is driven over libusb by the `openant` Python package. Allow the gateway's user to open it:
+
+```text
+# /etc/udev/rules.d/62-ant.rules
+SUBSYSTEM=="usb", ATTRS{idVendor}=="0fcf", ATTRS{idProduct}=="1008|1009", GROUP="plugdev", MODE="0660"
+```
+
+A channel for the heart rate profile (section 8), illustrative with `openant`'s "easy" API. The ANT+ network key is supplied by you, from your ANT+ adopter account:
+
+```python
+from openant.easy.channel import Channel
+from openant.easy.node import Node
+
+ANTPLUS_KEY = [0x00] * 8                 # placeholder: the real key comes from ANT Wireless
+
+def on_data(data):                       # 8-byte broadcast page
+    print(f"heart rate {data[7]} bpm, beat count {data[6]}, "
+          f"event time {int.from_bytes(data[4:6], 'little') / 1024:.3f} s")
+
+node = Node()
+node.set_network_key(0x00, ANTPLUS_KEY)
+channel = node.new_channel(Channel.Type.BIDIRECTIONAL_RECEIVE)
+channel.on_broadcast_data = on_data
+channel.on_burst_data = on_data
+channel.set_period(8070)                 # 4.06 Hz
+channel.set_rf_freq(57)                  # 2457 MHz
+channel.set_id(0, 120, 0)                # any device number, type 120 (heart rate), any transmission type
+try:
+    channel.open()
+    node.start()                         # blocks; Ctrl-C to stop
+finally:
+    node.stop()
+```
+
+`set_id(0, ...)` is a wildcard search: the channel pairs with the first strap it hears, which may be your neighbor's at a gym. Read the device number from the channel ID once paired, and use it explicitly afterwards. `openant` also has device classes (`openant.devices`) that decode the pages of common profiles.
+
+---
+
+## 19. Sniffing and analysis: promiscuous ESB, Zniffer, SDR and URH
+
+Every technique here is for **your own devices**: checking that your encryption works, that a replay is rejected, that your firmware sends what you think it sends, or reverse engineering a device you own to integrate it. Receiving is legal in most places; transmitting, replaying and injecting toward devices you don't own is not.
+
+### Promiscuous ESB with an nRF24
+
+An nRF24L01+ only reports packets whose address it knows. In 2011 Travis Goodspeed showed a way around it, using settings the data sheet doesn't allow:
+1. Set the address width register to `00`: an **illegal value** that makes the chip use a 2-byte address.
+2. Set that address to `00 AA` or `00 55`: the chip now "finds" an address in the preamble of other packets, or in noise.
+3. Disable the CRC and use the maximum fixed payload width.
+4. The chip now delivers 32 bytes after every such match: mostly noise, sometimes the address, control field, payload and CRC of a real packet. Software tries each candidate address length, parses the 9-bit control field, and keeps candidates whose CRC is right.
+
+Bastille's **nrf-research-firmware** for the **Crazyradio PA** (an nRF24LU1+ USB dongle) implements this as a scanner, then a sniffer that follows a known address across channels, and injection. MouseJack's tools were built on it. With it on the laptop, check that the greenhouse sensors are found (the address is not a secret), that their payload is unreadable, and that the gateway rejects what the dongle replays.
+
+Checking a candidate is CRC arithmetic over bits that are not byte-aligned (the control field is 9 bits). Illustrative:
+
+```python
+def bits(data: bytes):
+    for byte in data:
+        for i in range(7, -1, -1):
+            yield (byte >> i) & 1
+
+
+def crc16_bits(bit_iter, crc=0xFFFF):
+    """ESB CRC-16 (x^16 + x^12 + x^5 + 1, initial FFFF), fed MSB first, bit by bit."""
+    for b in bit_iter:
+        crc ^= b << 15
+        crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
+    return crc
+
+
+def parse_esb(raw: bytes, addr_len: int = 5):
+    """raw: bytes after the preamble, as captured (address first). Returns
+    (address, pid, no_ack, payload) if the CRC-16 checks, else None."""
+    b = list(bits(raw))
+    a = addr_len * 8
+    if len(b) < a + 9 + 16:
+        return None
+    length = int("".join(map(str, b[a:a + 6])), 2)
+    pid = int("".join(map(str, b[a + 6:a + 8])), 2)
+    no_ack = b[a + 8]
+    end = a + 9 + 8 * length
+    if length > 32 or len(b) < end + 16:
+        return None
+    crc_rx = int("".join(map(str, b[end:end + 16])), 2)
+    if crc16_bits(b[:end]) != crc_rx:
+        return None
+    payload = bytes(int("".join(map(str, b[a + 9 + 8 * i:a + 17 + 8 * i])), 2) for i in range(length))
+    return raw[:addr_len].hex(), pid, no_ack, payload
+```
+
+The address here is in **on-air order** (most significant byte first), the reverse of what the nRF24's registers take over SPI (section 7).
+
+### With an SDR
+
+| Tool | Use |
+|---|---|
+| **URH** (Universal Radio Hacker) | Record, find the modulation, symbol rate and deviation automatically, demodulate, then label fields and compare messages; a fuzzing and simulation mode for your own devices |
+| **inspectrum** | Measure symbol timing and frequencies on a recording by eye |
+| **rtl_433** | Hundreds of known OOK and FSK sensor decoders; `-A` analyzes unknown pulses ([SDR note](../../hardware/sdr/sdr_v1_2026-11-12.md), [sub-GHz note](../sub-ghz-metering/sub-ghz-wireless_v1_2026-11-28.md#sdr-on-the-bench)) |
+| **GNU Radio** | Your own demodulator; Bastille's `gr-nordic` blocks for ESB |
+
+An RTL-SDR tunes up to about 1.7 GHz: fine for 433 and 868 MHz, useless at 2.4 GHz. For ESB, ANT or CC2500 traffic use a HackRF or another SDR that covers 2.4 GHz, with a sample rate of at least twice the signal width (4 Msps or more for 2 Mb/s ESB).
+
+**Method for an unknown sub-GHz device you own** (the pump controller's original remote, say): record a few presses of each button at a known center frequency; in URH, let it estimate the modulation (OOK or FSK), the symbol rate and the center; demodulate; align the messages and look for what changes between buttons and between presses of the same button. Fields that change at every press of the same button are a counter or a rolling code (section 12); fields that never change are an ID. Write the result down as a frame format before writing a decoder.
+
+### Z-Wave, EnOcean and ANT
+
+- **Z-Wave:** Silicon Labs' **Zniffer** (a PC tool) with a development board or stick flashed with Zniffer firmware captures every frame on the region's channels. Recent Z-Wave JS versions can drive a Zniffer device too and decrypt S2 traffic of their own network, with their keys. Use it to see routes, retries and whether a node really uses S2.
+- **EnOcean:** any ESP3 gateway hears every telegram in range; the gateway of section 17 printing unknown senders is already a sniffer. You'll see the neighbors' switches too: that's the point of section 10's security discussion.
+- **ANT:** ANT sticks have a continuous scanning mode that reports every master in range with its channel ID. Running it once in a gym shows section 8's privacy remark better than any argument.
+
+### A test plan for the greenhouse link
+
+| Test | Expected at the gateway |
+|---|---|
+| Capture a frame with the sniffer, replay it | `replay or old frame`; no MQTT message |
+| Flip one byte of the ciphertext or the header, send | `bad MIC` |
+| Send a valid-looking frame from an unknown node ID | `unknown node` |
+| Power-cycle a sensor | Counter jumps by up to 1024, frames accepted |
+| Restore the gateway's counter file from an old backup | Old frames would be accepted again until the counters catch up: restore the file with a margin, or accept the risk for sensor data |
+| Unplug a sensor's battery for 6 minutes | `availability` goes `offline` after 5 missed periods |
+| Read a sensor's flash with a debugger | Fails: read-out protection is on (section 20) |
+
+---

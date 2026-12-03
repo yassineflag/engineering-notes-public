@@ -184,7 +184,7 @@ flowchart LR
 | nRF24 receiver | nRF24L01+ module (genuine Nordic chip, PCB antenna) on the board's SPI0, CE and IRQ on two GPIOs (section 15) | RF channel 78 (2478 MHz), 1 Mb/s, 5-byte address, CRC-16, dynamic payload, auto-ACK, pipe 1 | PRX: receives the greenhouse sensors, publishes to MQTT |
 | Greenhouse sensors 1 to 3 | nRF24L01+ with a low-power MCU, temperature, humidity and soil moisture, 2 × AA cells | Same channel, rate and address; one transmission every 60 s | PTX: sends a 21-byte authenticated frame (section 13) |
 | nRF52840 USB dongle | Nordic nRF52840 dongle running an ESB receiver firmware (section 16) | Same settings as the nRF24 receiver | The replacement for the SPI module when the board's timing is not good enough |
-| Z-Wave controller | USB stick with a Silicon Labs 800-series Z-Wave chip, Serial API firmware, region Europe | 868.42 and 869.85 MHz | Controller (node 1), driven by Z-Wave JS UI (section 17) |
+| Z-Wave controller | USB stick with a Silicon Labs 800-series Z-Wave chip, Serial API firmware, region Europe | 868.40, 868.42 and 869.85 MHz | Controller (node 1), driven by Z-Wave JS UI (section 17) |
 | Door lock | Z-Wave Plus door lock | S2 Access Control | Node 2 |
 | Plug | Z-Wave Plus plug with metering | S2 Authenticated, repeater | Node 3 |
 | EnOcean gateway | EnOcean USB 300 (TCM 310 module) | 868.3 MHz, ESP3 at 57600 bit/s | Receives and sends EnOcean telegrams (section 17) |
@@ -290,7 +290,7 @@ The sub-GHz bands, their sub-bands and the power units are in the [sub-GHz note,
 
 | Radio | Europe | US | What to check |
 |---|---|---|---|
-| Z-Wave | 868.42 MHz (9.6 and 40 kb/s) and 869.85 MHz (100 kb/s) | 908.42 MHz and 916 MHz; Long Range at 912 and 920 MHz | The controller's region setting must match the country (section 9); each sub-band has its own power and duty cycle conditions |
+| Z-Wave | 868.42 MHz (9.6 kb/s), 868.40 MHz (40 kb/s), 869.85 MHz (100 kb/s) | 908.42 and 908.40 MHz, 916 MHz; Long Range at 912 and 920 MHz | The controller's region setting must match the country (section 9); each sub-band has its own power and duty cycle conditions |
 | EnOcean | 868.3 MHz, in the 868.0 to 868.6 MHz sub-band (1 % duty cycle alternative) | 902.875 MHz | Telegrams are about a millisecond each, so duty cycle is rarely the limit |
 | SiK, XBee 868LP and 900HP | 433.05 to 434.79 MHz (10 mW ERP with a duty cycle limit, or lower power without), 863 to 870 MHz sub-bands, 869.4 to 869.65 MHz (500 mW ERP, 10 %) | 902 to 928 MHz under §15.247 hopping or DTS | A firmware built for 915 MHz is not legal in Europe at 868 MHz by changing the frequency limits; set duty cycle and LBT parameters for the sub-band (section 11) |
 | Remote controls | 433.92 MHz in 433.05 to 434.79 MHz; 868.x MHz | 315 and 433.92 MHz under §15.231 | See below |
@@ -608,5 +608,396 @@ Most cheap modules don't carry a Nordic chip (vendor-dependent, rule of thumb): 
 - Variable quality crystals and missing decoupling on the module.
 
 The original **nRF24L01** (without "+") has no 250 kb/s mode and needs the `ACTIVATE` command (`50 73`) before `FEATURE` and `DYNPD` are writable. A host can tell a "+" from it by writing `RF_SETUP` with `RF_DR_LOW` set and reading it back (the RF24 library's `isPVariant()` does this). A test that tells a clone from a genuine "+" is harder; the only reliable check is a link test against a known genuine part (section 21).
+
+---
+
+## 8. Other 2.4 GHz engines: nRF5 ESB and Gazell, CC2500, SX1280, ANT
+
+### ESB on nRF5 SoCs
+
+Nordic's nRF51, nRF52, nRF53 and nRF54 radios have no ESB hardware block: the **ESB library** (in the nRF5 SDK, and in the nRF Connect SDK under `subsys/esb`) builds the same packets with the general-purpose radio, a timer and PPI/DPPI channels. What carries over and what doesn't (normative where it comes from the SDK documentation, vendor-dependent in details):
+
+| Item | nRF24L01+ | ESB library on nRF5 |
+|---|---|---|
+| Rates | 250 kb/s, 1, 2 Mb/s | 1 and 2 Mb/s on all; 250 kb/s only on radios that still have it; BLE-shaped modes and higher rates on newer radios |
+| Payload | Up to 32 bytes | Configurable, longer than 32 bytes possible; an nRF24L01+ only receives up to 32 |
+| Pipes | 6 | 8; addresses as two 4-byte **base addresses** (pipe 0, pipes 1 to 7) plus a 1-byte **prefix** per pipe |
+| Turnaround | 130 µs | Shorter with fast ramp-up; mixed networks need the nRF24-compatible timing so the nRF24 PTX is listening when the ACK arrives |
+| Protocol variants | Dynamic or static payload length | `ESB_PROTOCOL_ESB_DPL` (dynamic, nRF24 compatible), `ESB_PROTOCOL_ESB` (static) |
+| What else the chip does | Nothing | BLE, 802.15.4, a USB device, your application, all on one chip, with timeslots to share the radio |
+
+To talk to an nRF24L01+, give the ESB library the nRF24's address split as the **prefix** (the byte the nRF24 sends last on air: its least significant byte, written first over SPI) and the **base address** (the other four). The library handles the bit order of the nRF5 radio. Check against a known-good nRF24 pair before suspecting anything else (section 21).
+
+**Why use an nRF5 instead of an nRF24L01+:** it runs the protocol itself, with microsecond timing, so the host only exchanges whole packets (section 16); it's a genuine Nordic part on modules with certifications; it can also do BLE for configuration from a phone.
+
+### Gazell
+
+Gazell is Nordic's protocol on top of ESB for a **host** (a USB dongle) and up to 8 **devices** (keyboard, mouse, presenter), used in many Nordic-based HID products:
+
+- The host listens all the time; devices start every exchange and get downstream data in ACK payloads.
+- **Channel hopping**: both sides share a channel table (a few channels spread over the band). A device that doesn't get an ACK retries on the next channel; the host follows a timeslot schedule, and devices that lost sync try all channels. This is what keeps a mouse working next to a busy Wi-Fi access point.
+- A **pairing** library hands the host's address and, optionally, a key to a device at very low transmit power when both are close together, and can encrypt payloads. It predates modern pairing schemes: treat it as a convenience, and see section 12 for what went wrong in this class of devices.
+- Gazell is in the nRF Connect SDK (`subsys/gazell`) and the older nRF5 SDK.
+
+### TI CC2500 and its SoCs
+
+The CC2500 is the 2.4 GHz sibling of the CC1101 described in the [sub-GHz note](../sub-ghz-metering/sub-ghz-wireless_v1_2026-11-28.md#bare-spi-packet-radio), with the same register model (configuration registers exported from TI's SmartRF Studio, command strobes, 64-byte FIFOs). Differences from the nRF24L01+ that change how you use it (normative, from the CC2500 data sheet):
+
+| Feature | CC2500 | nRF24L01+ |
+|---|---|---|
+| Modulation and rate | 2-FSK, GFSK, MSK, OOK; 1.2 to 500 kBaud, programmable deviation and channel spacing | GFSK, three fixed rates |
+| Packet | Programmable 16 or 32-bit sync word, fixed or variable length up to 255 bytes, 1-byte address filter, CRC-16, optional whitening | ESB format, 32-byte payloads |
+| ACK and retries | None in hardware: firmware | In hardware |
+| Channel assessment | Clear channel assessment modes (RSSI threshold, packet being received), so it can listen before talk | None |
+| Link quality | RSSI and LQI appended to each packet | `RPD` only |
+| Low-power listening | Wake-on-radio: the chip wakes itself periodically to check for a signal | Host-driven |
+
+Its SoC versions (CC2510 and CC2511 with an 8051 core, CC2511 with USB; CC2543 to CC2545 for HID and remote controls) carried TI's **SimpliciTI** star network, now legacy. You meet the CC2500 today mainly in RC receivers and old remote controls; for a new 2.4 GHz proprietary design TI points to its newer multiprotocol SoCs.
+
+### Semtech SX1280 and SX1281
+
+A 2.4 GHz transceiver with three modems: **LoRa** (chirp spread spectrum as in the [LoRa note](../lora/lora_v1_2026-11-22.md), bandwidths of 203 to 1625 kHz), **FLRC** (fast long range communication: GFSK-like with coding, 260 kb/s to 1.3 Mb/s) and **GFSK** (125 kb/s to 2 Mb/s, BLE-compatible framing possible). The SX1280 adds a time-of-flight **ranging** engine. Up to 12.5 dBm output. With LoRa at its narrowest it reaches sensitivities around −130 dBm, kilometers at 2.4 GHz in line of sight, which is why long-range RC control links (the open-source ExpressLRS project, for one) use it. LoRa at 2.4 GHz is not LoRaWAN: there is no network server ecosystem for it, the link protocol is yours.
+
+### ANT and ANT+
+
+**ANT** is a 2.4 GHz protocol from Dynastream (part of Garmin since 2006), in its own chips and as a stack on Nordic SoCs. **ANT+** is the interoperability layer on top: a managed network and **device profiles** (heart rate, bike speed and cadence, power, fitness equipment and others) that let a Garmin watch read a strap from another maker.
+
+The ANT model (normative, from the *ANT Message Protocol and Usage* document):
+
+| Concept | Meaning |
+|---|---|
+| Channel | A logical link: one master and one or more slaves on an RF frequency, with a period and a channel ID |
+| RF frequency | 2400 + n MHz; ANT+ uses **2457 MHz** (n = 57) |
+| Channel period | Time between master messages in units of 1/32768 s: a period of 8070 is 32768 / 8070 ≈ 4.06 messages per second (the heart rate profile) |
+| Channel ID | Device number (16 bits), device type (8 bits, top bit is a pairing flag), transmission type (8 bits) |
+| Network key | 8 bytes shared by all devices of a network. The **ANT+ network key** is provided by ANT Wireless to adopters who accept its terms: software asks the user for it; don't publish it |
+| Messages | 8-byte payloads: **broadcast** (no ACK, repeated every period), **acknowledged**, **burst** (several packets back to back) |
+| Slave search and pairing | A slave with wildcards (device number 0) finds any master of the right type on the frequency, then remembers the device number it found |
+
+The master transmits once per period on a precise schedule; the slave synchronizes to it and only turns its receiver on around the expected time, which is how a watch reads three sensors for months on a small battery. Two channels with nearly equal periods drift into each other periodically; ANT handles this with channel-level collision avoidance, and the ANT+ profiles allow several periods per device type.
+
+**An ANT+ heart rate page** (device type 120, period 8070, 8 bytes; normative from the ANT+ Heart Rate device profile):
+
+| Byte | Content |
+|---|---|
+| 0 | Data page number (bits 6:0) and page change toggle (bit 7) |
+| 1 to 3 | Page-specific data (manufacturer, serial, battery... depending on the page) |
+| 4, 5 | Heart beat event time, little-endian, units of 1/1024 s |
+| 6 | Heart beat count, wraps at 256 |
+| 7 | Computed heart rate, beats per minute |
+
+Byte 7 is enough for a display. Beat-to-beat intervals for heart rate variability come from the difference of event times between pages whose beat count increased by one. Section 18 reads this page from Linux.
+
+**Privacy:** ANT+ broadcasts are not encrypted, and the device number stays the same for the life of the sensor. Anybody with a receiver nearby reads your heart rate and can recognize your strap again later. ANT supports encrypted channels for applications that need them; ANT+ fitness profiles generally don't use them.
+
+---
+
+## 9. Z-Wave
+
+Z-Wave is a sub-GHz mesh for home automation: locks, plugs, thermostats, sensors, blinds. Created by the Danish company Zensys around 2001, owned by Sigma Designs and then by **Silicon Labs** (2018), which still makes most Z-Wave chips. The **Z-Wave Alliance** certifies devices and, since the end of 2020, publishes the specifications: the PHY and MAC are standardized as **ITU-T G.9959**, the layers above in the Alliance's Z-Wave specifications (application layer, command classes, security, Serial API documentation). It is "proprietary" in history and supply, open in documentation.
+
+| Generation | Years | What changed |
+|---|---|---|
+| 100 to 400 series chips | 2003 to 2012 | 9.6 and 40 kb/s, S0 security added in 2008 |
+| 500 series, **Z-Wave Plus** | 2013 | 100 kb/s, better range, Network-Wide Inclusion, Z-Wave Plus Info, more consistent device types |
+| S2 security mandatory | 2017 | All new certified devices support S2 (below) |
+| 700 series, Z-Wave Plus v2 | 2019 | ARM Cortex-M SoCs, **SmartStart**, lower power |
+| **Z-Wave Long Range** | 2020 | A star network with much longer range, in the US first |
+| 800 series | 2022 | Higher power, lower power consumption, LR and mesh on one chip |
+
+### The radio and MAC
+
+| Rate (G.9959) | Coding | Europe | US |
+|---|---|---|---|
+| R1, 9.6 kb/s | FSK, Manchester | 868.42 MHz | 908.42 MHz |
+| R2, 40 kb/s | FSK, NRZ | 868.40 MHz | 908.40 MHz |
+| R3, 100 kb/s | GFSK, NRZ | 869.85 MHz | 916 MHz |
+| Long Range, 100 kb/s | DSSS O-QPSK | Check the Alliance's region list | 912 and 920 MHz |
+
+Other regions (Australia and New Zealand, Japan, Korea, India, China, Israel, Russia, Hong Kong) have their own frequencies. A controller's **region** is a setting; devices are sold per region. A European device doesn't join a US network: different frequencies, not just different rules.
+
+A classic Z-Wave MAC frame (simplified):
+
+```text
+ Home ID (4) │ Source node ID (1) │ Frame control (2) │ Length (1) │ Destination node ID (1) │ Payload │ Check
+                                    header type, ack request,                                          R1, R2: 1-byte XOR checksum
+                                    routed, sequence number                                            R3: CRC-16
+```
+
+- The **Home ID** (32 bits) identifies the network; the controller chooses it. Node IDs are 1 to 232 (the controller is usually 1), 255 is broadcast. Long Range uses 12-bit node IDs (up to about 4000 nodes, starting at 256).
+- Frames to a node are acknowledged and retried by the MAC; transmitters listen before talking.
+- **Routing**: the controller knows every node's neighbor list and computes **source routes** of up to **4 repeaters**; the route is in the frame. When a route fails, **explorer frames** search for a new path. Always-listening (mains powered) nodes repeat; battery nodes don't.
+
+### Node types and sleep
+
+| Kind | Listening | Reached by | Examples |
+|---|---|---|---|
+| Always listening | All the time | Any frame, routed or direct | Plugs, wall switches, repeaters |
+| **FLiRS** (frequently listening routing slave) | Wakes every 250 ms or 1000 ms to check | A "beam" of wake-up frames sent before the command, then the frame | Door locks, thermostat valves |
+| Sleeping | Only at its **Wake Up** interval (minutes to hours), or when a sensor event happens | The controller queues commands until the node's **Wake Up Notification** | Battery sensors, contacts |
+
+This is the reason why configuring a battery sensor "doesn't work" until you wake it up (press its button) or wait for its interval, and why the Wake Up interval is a battery life setting (section 20).
+
+### Inclusion and exclusion
+
+- **Inclusion** adds a node to the network: the controller enters inclusion mode, the user presses the device's button, the controller assigns a node ID, reads the **node information frame** (NIF: device class and supported command classes), runs the security bootstrapping, and asks the device about its capabilities (Z-Wave JS calls this the **interview**).
+- **Exclusion** removes it; excluding a device that belongs to another controller also resets it, which is how you take over a used device. **Remove failed node** deletes a dead node from the controller's tables without its cooperation.
+- **SmartStart** (700 series and later): the device's QR code holds its **DSK** (below). Scan it into the controller's provisioning list; when the device is powered, it announces itself periodically, and the controller includes it with the right keys without any button press.
+- **Network-Wide Inclusion**: inclusion through repeaters, so the device doesn't need to be next to the controller.
+
+### Security: S0 and S2
+
+| | S0 (legacy) | S2 (since 2017) |
+|---|---|---|
+| Encryption | AES-128 (an OFB/CBC-MAC construction) | AES-128 CCM |
+| Key exchange | The network key is sent encrypted with a **temporary key of all zeros**: whoever captures the inclusion has the key | **ECDH on Curve25519**; the device's public key is authenticated with its **DSK** |
+| Nonces | One nonce request and report per encrypted frame: three frames per command, more battery | Synchronized pseudo-random nonces (SPAN) after a first exchange |
+| Classes | One network key | **S2 Unauthenticated**, **S2 Authenticated**, **S2 Access Control** (locks, garage doors), each with its own key; plus S0 for old devices |
+
+The **DSK** (device-specific key) is 40 decimal digits derived from the device's public key, printed on the device and in its QR code. The first five digits are the **PIN** the user types (or the controller reads from the QR code) to confirm that the key exchanged is the device's own and not a man in the middle's. Unauthenticated means no PIN check.
+
+Known weaknesses (rule of thumb: check the device's and controller's firmware):
+- S0 key capture at inclusion; any S0 network whose inclusion was recorded is open.
+- **Downgrade at inclusion**: an attacker who interferes with inclusion makes an S2-capable lock fall back to S0 (shown by Pen Test Partners in 2018 as "Z-Shave"). Controllers should refuse S0 for S2-capable devices and show the granted class; check it after including a lock.
+- Unencrypted devices: anything included without security can be controlled by anyone who knows the Home ID and node ID, which are sent in clear in every frame.
+
+### The application layer: command classes
+
+Everything above the network is a **command class** (CC): a numbered set of commands. A command on the air is `[CC] [command] [parameters]`:
+
+| CC | Name | Used for |
+|---|---|---|
+| `20` | Basic | Generic on/off/level; mapped to the device's main function |
+| `25` | Switch Binary | Plugs, relays: `25 01 FF` = set on, `25 01 00` = off, `25 02` = get, `25 03` = report |
+| `26` | Switch Multilevel | Dimmers, blinds |
+| `31` | Sensor Multilevel | Temperature, humidity, luminance |
+| `32` | Meter | Energy (kWh), power (W), voltage, current |
+| `5B` | Central Scene | Button presses on scene controllers |
+| `5E` | Z-Wave Plus Info | Role type and icons |
+| `60` | Multi Channel | Endpoints of a multi-function device (a double plug) |
+| `62` | Door Lock | Locks |
+| `6C` | Supervision | Confirms that a command was applied, not just received |
+| `70` | Configuration | Device-specific parameters (numbered, documented by the maker) |
+| `71` | Notification | Events: door open, water leak, tamper, lock jammed |
+| `72` | Manufacturer Specific | Manufacturer, product type and ID: how host software finds the device's configuration file |
+| `7A` | Firmware Update Meta Data | OTA updates |
+| `80` | Battery | Level and low-battery warning |
+| `84` | Wake Up | Interval and notifications of sleeping nodes |
+| `85` | Association | Where the device sends its reports: group 1, the **Lifeline**, points to the controller |
+| `86` | Version | Library and command class versions |
+| `98`, `9F` | Security (S0), Security 2 | Encapsulation: secured commands travel inside these |
+
+### The Serial API: how a host talks to the controller
+
+The USB stick is a Z-Wave SoC running the **Serial API** firmware, exposed as a serial port (a USB CDC device or a USB-UART bridge, 115200 bit/s 8N1). The host software (Z-Wave JS, section 17) does everything else. Frames (normative, from the Serial API host application programming guide):
+
+```text
+Data frame:  01 │ LEN │ TYPE │ FUNC │ data ... │ CHK
+             SOF   │     00 = request, 01 = response
+                   └── number of bytes from LEN to the last data byte (excludes SOF and CHK)
+             CHK = FF XOR every byte from LEN to the last data byte
+Single bytes: 06 ACK (frame received, checksum good), 15 NAK (checksum bad), 18 CAN (collision: resend)
+```
+
+Every data frame is acknowledged with `06`. Some requests get a **response** (same function ID, type `01`), and commands that take time also get a **callback** later (type `00`, same function ID, with the callback ID the host chose).
+
+| FUNC | Name | Purpose |
+|---|---|---|
+| `02` | `SerialApiGetInitData` | Node list of the network |
+| `04` | `ApplicationCommandHandler` | **Unsolicited**: a command received from a node |
+| `07` | `SerialApiGetCapabilities` | Firmware version, manufacturer, supported functions |
+| `13` | `SendData` | Send a command to a node |
+| `15` | `GetVersion` | Library version string |
+| `20` | `MemoryGetId` | The controller's Home ID and node ID |
+| `4A`, `4B` | `AddNodeToNetwork`, `RemoveNodeFromNetwork` | Inclusion, exclusion |
+
+Two examples, computed by hand (illustrative):
+
+```text
+MemoryGetId request:      01 03 00 20 DC                    (FF ^ 03 ^ 00 ^ 20 = DC)
+
+SendData, node 3, Switch Binary Set on:
+  host → stick:   01 0A 00 13 03 03 25 01 FF 25 01 19
+                  │  │  │  │  │  │  └──┬───┘ │  │  └ checksum
+                  │  │  │  │  │  │     │     │  └ callback ID 01
+                  │  │  │  │  │  │     │     └ TX options 25: ACK | AUTO_ROUTE | EXPLORE
+                  │  │  │  │  │  │     └ command: CC 25, Set (01), value FF
+                  │  │  │  │  │  └ data length 3
+                  │  │  │  │  └ node ID 3
+                  │  │  │  └ SendData
+                  │  │  └ request
+  stick → host:   06                                 ACK of the frame
+  stick → host:   01 04 01 13 01 E8                  response: accepted
+  host → stick:   06
+  stick → host:   01 05 00 13 01 00 E8               callback 01: transmit complete, OK
+                                                     (newer firmware appends a transmission report)
+```
+
+The plug of the example setup is included with **S2**: it ignores this unencrypted Set. Real host software wraps the command in Security 2 encapsulation (CC `9F`), which needs the network keys, the nonce state and the CCM computation: one more reason not to write your own controller (section 17).
+
+---
+
+## 10. EnOcean
+
+EnOcean makes radios for **energy harvesting** devices: a light switch whose rocker drives a small electromagnetic generator, a window contact or room sensor powered by a solar cell, a thermostat valve powered by a thermoelectric generator. One press produces on the order of 100 µJ, enough for a few telegrams of about a millisecond each. That constraint shapes everything: short telegrams, no listen-before-talk, mostly unidirectional sensors, repetition instead of acknowledgment.
+
+The radio protocol is standardized as **ISO/IEC 14543-3-10**; the **EnOcean Alliance** publishes the **EnOcean Equipment Profiles (EEP)**, which say what the data bytes mean. Chips and modules come from EnOcean GmbH.
+
+### The radio
+
+| Region | Frequency | Modulation | Rate |
+|---|---|---|---|
+| Europe and others | 868.3 MHz | ASK | 125 kb/s |
+| North America | 902.875 MHz | FSK | 125 kb/s |
+| Japan | 928.35 MHz | FSK | 125 kb/s |
+| Older North American devices | 315 MHz | ASK | 125 kb/s |
+
+- A telegram is sent as up to **three sub-telegrams** at random intervals within a few tens of milliseconds; the receiver keeps the first good one. That is the reliability mechanism.
+- **Repeaters** (level 1 or 2) retransmit telegrams once or twice; the status byte counts repetitions.
+- **Line-powered actuators** (relays, dimmers) listen all the time and can send; battery-less sensors can't receive. Bidirectional battery devices (thermostat valves) receive in a short window after they transmit, like ESB's ACK payloads.
+
+### ERP1 telegrams and profiles
+
+An ERP1 radio telegram (the classic format; ERP2 is a later, more compact one) carries:
+
+```text
+ RORG (1) │ Data (1 to 14) │ Sender ID (4) │ Status (1) │ (CRC or checksum on the air, checked by the module)
+```
+
+| RORG | Name | Data | Typical device |
+|---|---|---|---|
+| `F6` | RPS, repeated switch communication | 1 byte | Rocker switches, key cards |
+| `D5` | 1BS, 1-byte communication | 1 byte | Contacts |
+| `A5` | 4BS, 4-byte communication | 4 bytes | Temperature, humidity, occupancy, light sensors |
+| `D2` | VLD, variable length data | 1 to 14 bytes | Actuators, newer devices |
+| `D4` | UTE, universal teach-in | 7 bytes | Bidirectional teach-in |
+| `30`, `31`, `35` | Secure telegrams and secure teach-in | | Devices with security |
+
+The **sender ID** is a 32-bit identifier, unique per chip (or one of the 128 IDs of a gateway's **base ID** range, below). There is no network: any receiver hears any sender, and each receiver keeps its own list of senders it was **taught in** to.
+
+An **EEP** is written `RORG-FUNC-TYPE`. Three used in the example setup (normative, from the EEP specification):
+
+| EEP | Device | Decoding |
+|---|---|---|
+| **F6-02-01** | Rocker switch, 2 rockers | Data bits 7:5 `R1` = button (0 = AI, 1 = A0, 2 = BI, 3 = B0), bit 4 `EB` = 1 pressed, 0 released, bits 3:1 `R2` second button, bit 0 `SA` second action valid. Status bits 5 `T21` and 4 `NU`: `30` for a press with a button number, `20` for a release |
+| **D5-00-01** | Single input contact | Data bit 3 `LRN` (0 = teach-in telegram, 1 = data), bit 0 contact (0 open, 1 closed): `09` closed, `08` open |
+| **A5-02-05** | Temperature sensor, 0 to 40 °C | Data `DB3 DB2 DB1 DB0`: `DB1` is the temperature, **inverted**: T = (255 − DB1) × 40 / 255 °C; `DB0` bit 3 = LRN |
+
+**Teach-in** is how a receiver learns a sender: for RPS switches, put the receiver in learn mode and press the rocker; for 1BS and 4BS sensors, a telegram with the LRN bit at 0 (some carry the EEP in it, "teach-in with profile"); for bidirectional devices, the UTE exchange. A Linux gateway's teach-in is just a table of sender IDs and EEPs (section 17).
+
+### ESP3: the serial protocol of the gateways
+
+USB gateways (USB 300 and others built on the TCM 310 module) speak **ESP3** (EnOcean Serial Protocol 3) at **57600 bit/s 8N1**. Every packet (normative, from the ESP3 specification):
+
+```text
+ 55 │ Data length (2, MSB first) │ Optional length (1) │ Packet type (1) │ CRC8H │ Data │ Optional data │ CRC8D
+ sync  └──────────────────── header ──────────────────────────────────┘
+ CRC8: polynomial x⁸ + x² + x + 1 (07), initial value 00, over the header (CRC8H) and over data + optional data (CRC8D)
+```
+
+| Packet type | Name |
+|---|---|
+| `01` | `RADIO_ERP1`: a received or transmitted ERP1 telegram |
+| `02` | `RESPONSE`: answer to a command; first data byte is the return code (`00` OK, `01` error, `02` not supported, `03` wrong parameter, `04` operation denied) |
+| `03` | `RADIO_SUB_TEL` |
+| `04` | `EVENT` |
+| `05` | `COMMON_COMMAND`: commands to the module itself |
+| `06` | `SMART_ACK_COMMAND` |
+| `09`, `0A` | `RADIO_MESSAGE`, `RADIO_ERP2` |
+
+For a received `RADIO_ERP1`, the optional data (7 bytes) is: number of sub-telegrams (1), destination ID (4, `FFFFFFFF` for broadcast), signal strength as a positive number of −dBm (1), security level (1).
+
+**The rocker press of the example setup** (sender `05 1A 2B 3C`, button A0 pressed, received at −45 dBm; CRCs computed by hand, illustrative):
+
+```text
+55                     sync
+00 07                  data length 7
+07                     optional length 7
+01                     RADIO_ERP1
+7A                     CRC8H over 00 07 07 01
+F6 30 05 1A 2B 3C 30   data: RORG F6, data 30 (R1 = 1: A0, EB = 1: pressed), sender ID, status 30
+01 FF FF FF FF 2D 00   optional: 1 sub-telegram, broadcast, 2D = 45 → −45 dBm, not secure
+A3                     CRC8D over the 14 bytes of data and optional data
+```
+
+The release follows as `F6 00 05 1A 2B 3C 20`. Two common commands the gateway script of section 17 sends:
+
+```text
+CO_RD_VERSION:  55 00 01 00 05 70 03 09     (common command 03)
+CO_RD_IDBASE:   55 00 01 00 05 70 08 38     (common command 08: the module's base ID)
+```
+
+**The base ID.** To send telegrams that actuators accept, the gateway uses one of 128 consecutive sender IDs starting at its **base ID** (in the range `FF800000` to `FFFFFF80`), or its chip ID. Actuators are taught in to that ID. The base ID can be changed only a limited number of times (10, normative): don't write it in a script that runs at every start.
+
+### Security
+
+Classic EnOcean telegrams are neither encrypted nor authenticated: a captured switch press can be replayed, and a fake telegram from a known sender ID is accepted. The **security** extension adds AES-128 encryption, a **rolling code** and a CMAC on each telegram, with keys exchanged at a secure teach-in (RORG `35`). Use secure devices for anything that opens a door or a window; for a greenhouse light, a replayed rocker press is a nuisance, not a breach (section 13).
+
+---
+
+## 11. Telemetry and serial-link radios: SiK and XBee
+
+These modules hide the radio behind a serial port: on one side a UART, on the other side the same UART somewhere else. They are the quickest way to get a link of hundreds of meters to kilometers, and their firmware is the protocol.
+
+### SiK
+
+**SiK** is open-source firmware for radios built on the Silicon Labs **Si1000** (an 8051 with a sub-GHz radio): the "3DR radio" and HopeRF HM-TRP modules and their copies, and with a fork the RFDesign RFD900 family. It came out of the drone world and is still the default telemetry link for ArduPilot and PX4 ground stations, but it carries any byte stream.
+
+- **Frequency hopping** between `MIN_FREQ` and `MAX_FREQ` over `NUM_CHANNELS`, with **TDM**: the two radios take turns, and each knows when the other transmits.
+- **Golay error correction** (optional, halves the throughput) and **MAVLink framing** (optional: packets aligned on MAVLink messages, and a `RADIO_STATUS` message injected with RSSI, noise and buffer state, which ground stations use for flow control).
+- European builds add **duty cycle** and **listen before talk** parameters.
+
+Parameters (normative for SiK 2.x; read your module's list with `ATI5`, some forks differ):
+
+| Register | Name | Meaning | Example setup |
+|---|---|---|---|
+| S1 | `SERIAL_SPEED` | UART rate in kbaud (57 = 57600) | 57 |
+| S2 | `AIR_SPEED` | Air data rate in kb/s (2 to 250) | 64 |
+| S3 | `NETID` | Network ID: both ends must match | 25 (placeholder) |
+| S4 | `TXPOWER` | Output power in dBm | 10, for the 433 MHz SRD band with a 0 dBi antenna |
+| S5 | `ECC` | Golay error correction | 0 |
+| S6 | `MAVLINK` | 0 raw, 1 MAVLink framing, 2 low latency | 0 |
+| S8, S9 | `MIN_FREQ`, `MAX_FREQ` | Hopping range in kHz | 433050, 434790 |
+| S10 | `NUM_CHANNELS` | Hopping channels | 10 |
+| S11 | `DUTY_CYCLE` | Maximum transmit percentage | 10 |
+| S12 | `LBT_RSSI` | Listen-before-talk threshold, 0 = off | 0 |
+| S14 | `RTSCTS` | Hardware flow control | 0 |
+| S15 | `MAX_WINDOW` | Maximum TDM window in ms | 131 |
+
+Both ends must match `NETID`, `AIR_SPEED`, frequencies, channels and `ECC`. The **433 MHz SRD band** in Europe allows 10 mW ERP with a duty cycle of 10 % over the whole band (section 4): a continuous telemetry stream doesn't fit, a pump controller that reports once a minute does. Many SiK radios ship at 20 dBm (100 mW), which is legal at 915 MHz in the US, not at 433 MHz in Europe: set `TXPOWER` before the first transmission. Section 18 configures a pair over the serial port.
+
+### XBee
+
+**Digi XBee** modules exist in many radio variants with one serial interface style:
+
+| Family | Band | Protocols (firmware) |
+|---|---|---|
+| XBee 3 | 2.4 GHz | Zigbee, 802.15.4, DigiMesh (a firmware choice), BLE for configuration, MicroPython |
+| XBee SX 868, XBee 868LP | 863 to 870 MHz, Europe | DigiMesh, point-to-multipoint, with the European duty cycle handled by the firmware |
+| XBee-PRO 900HP, XBee SX | 902 to 928 MHz, Americas | DigiMesh, point-to-multipoint, FHSS |
+
+**DigiMesh** is Digi's own mesh: all nodes are the same type (no coordinator), any node can sleep in a synchronized schedule, routes are discovered on demand. Two interface modes:
+
+- **Transparent mode** (`AP=0`): bytes in, bytes out, to the destination in `DH`/`DL`. Configure with AT commands after the `+++` escape (one second of silence before and after).
+- **API mode** (`AP=1`, or `AP=2` with escaping): framed packets with addresses, delivery status and received signal strength. Use API mode for anything with more than two nodes.
+
+```text
+API frame:   7E │ Length (2, MSB first) │ Frame data (frame type + fields) │ Checksum
+             Checksum = FF − (sum of frame data bytes & FF)
+             AP=2 escapes 7E, 7D, 11, 13 in everything after the start byte as 7D, (byte XOR 20)
+```
+
+| Frame type | Name |
+|---|---|
+| `08` | AT command (to the local module) |
+| `88` | AT command response |
+| `10` | Transmit request: frame ID, 64-bit destination, 16-bit destination (`FFFE` unknown), broadcast radius, options, data |
+| `8B` | Transmit status: delivery status, retries, discovery status |
+| `90` | Receive packet: 64-bit source, 16-bit source, options, data |
+| `8A` | Modem status |
+
+The classic example from Digi's documentation, a query of the node identifier: `7E 00 04 08 01 4E 49 5F` (frame type `08`, frame ID `01`, command `NI`; 08 + 01 + 4E + 49 = A0, FF − A0 = 5F). Section 18 reads and writes frames from Python.
+
+Useful AT commands: `ID` (network ID), `CH` or the channel mask (radio-dependent), `SH`/`SL` (the module's 64-bit address), `DH`/`DL` (destination), `NI` (node name), `AP` (API mode), `WR` (save), `CN` (leave command mode). The 64-bit address is the identity; node names are labels.
 
 ---

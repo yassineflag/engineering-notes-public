@@ -1001,3 +1001,250 @@ The classic example from Digi's documentation, a query of the node identifier: `
 Useful AT commands: `ID` (network ID), `CH` or the channel mask (radio-dependent), `SH`/`SL` (the module's 64-bit address), `DH`/`DL` (destination), `NI` (node name), `AP` (API mode), `WR` (save), `CN` (leave command mode). The 64-bit address is the identity; node names are labels.
 
 ---
+
+## 12. Remote controls, rolling codes and wireless keyboards
+
+Three device classes that show what happens when a proprietary link carries something that matters, and that a Linux engineer meets in a security review or with an SDR on the desk.
+
+### Fixed-code remotes
+
+The cheapest 433.92 MHz remotes (sockets, gates, doorbells, alarm sensors) use encoder chips such as the **EV1527** or the older **PT2262** with OOK:
+
+- **EV1527:** a 20-bit ID programmed at the factory plus 4 data bits (the buttons), preceded by a sync pulse. Each bit is a pulse and a gap in a 1:3 or 3:1 ratio (a `0` is short high and long low, a `1` long high and short low), with a basic period of a few hundred microseconds set by a resistor. The word repeats for as long as the button is held.
+- **PT2262:** address pins wired to high, low or floating (three states), so 8 address pins give 3⁸ = 6561 codes; often set with DIP switches or solder pads, often left at the factory default.
+
+The code never changes. **A recording is the key**: any SDR replays it, and with 6561 or even 2²⁰ codes, trying them all over the air is a matter of minutes to hours. `rtl_433` decodes most of these (see the [SDR note](../../hardware/sdr/sdr_v1_2026-11-12.md) and the [sub-GHz note](../sub-ghz-metering/sub-ghz-wireless_v1_2026-11-28.md#sdr-on-the-bench)). Use them for doorbells and sockets, not for doors.
+
+### Rolling codes: KeeLoq and what followed
+
+A rolling-code remote encrypts a **counter** with a key the receiver knows, so every press sends a different code. Microchip's **KeeLoq** encoders (HCS200, HCS301 and others), introduced in the 1990s, are the classic example and are still in gate and garage remotes. An HCS301 transmission is 66 bits (normative, from the data sheet):
+
+```text
+ ┌──────────── 32 bits, encrypted ("hopping code") ─────────────┐┌──────────── 34 bits, in clear ──────────────┐
+ │ button status (4) │ overflow (2) │ discrimination (10) │ counter (16) ││ serial number (28) │ buttons (4) │ VLOW │ RPT │
+```
+
+The receiver keeps, for each learned remote, the device key (derived from a **manufacturer key** and the serial number, or from a seed) and the last counter. It decrypts the hopping code, checks that the discrimination bits match the serial number, and compares the counter with the stored one:
+
+| Counter ahead of the stored value by | Receiver action |
+|---|---|
+| 1 to a small window (16 for example) | Accept, store the new counter |
+| More, up to a large window (32 768) | Accept only if **two consecutive** codes arrive (resynchronization after presses out of range) |
+| Zero or behind | Reject: a replay |
+
+What broke, and why it matters for your own designs:
+- **Replay with jamming** (RollJam, Samy Kamkar, 2015): jam the receiver while recording the first press, so it doesn't arrive; the user presses again; jam and record the second, and replay the first. The receiver opens, the attacker keeps the second code, still unused and valid. A counter check alone can't detect it; a receiver that expects codes to be used **within seconds** of generation (a time component, or a challenge-response with a two-way remote) can.
+- **Resynchronization abuse**: windows that accept old sequences after resync (the "RollBack" attack on several car makers' keyless systems, 2022) turn a few recorded presses into a reusable unlock.
+- **Weak cipher and shared secrets**: KeeLoq's 64-bit key and its structure fell to cryptanalysis (slide and meet-in-the-middle attacks published in 2007 and 2008), and **power analysis** of a receiver recovered a manufacturer key (Eisenbarth et al., CRYPTO 2008), from which every remote of that maker can be cloned after eavesdropping one transmission. A secret shared by a whole product line is one extraction away from total failure.
+
+Modern rolling-code chips use AES and longer counters, and car keys moved to two-way challenge-response, then to UWB distance bounding against relay attacks (see the [UWB note](../uwb/uwb_v1_2026-11-26.md)).
+
+### Wireless keyboards and mice
+
+Many 2.4 GHz keyboards and mice of the 2000s and 2010s were built on nRF24L01+-class radios and the nRF24LU1+ USB receiver (an nRF24 with an 8051 and USB), running ESB-derived protocols; Logitech **Unifying** (up to 6 devices on one receiver) is the best known. Their history is a list of what goes wrong:
+
+| Year | Finding | Cause |
+|---|---|---|
+| 2009 to 2010 | Keystrokes of 27 MHz keyboards, then of 2.4 GHz Microsoft keyboards decoded (KeyKeriki, Dreamlab) | No encryption, or XOR with the device address |
+| 2011 | Promiscuous sniffing of the nRF24L01+ (Travis Goodspeed) | Not a vulnerability: a trick that lets a cheap radio see unknown ESB addresses (section 19) |
+| 2015 | KeySweeper: a phone charger that logs Microsoft keyboard keystrokes (Samy Kamkar) | Same as above |
+| 2016 | **MouseJack** (Bastille): keystroke injection into receivers of many brands, from about 100 m with a USB dongle; forced pairing of a new device | Mice sent unencrypted packets, and receivers accepted unencrypted keyboard packets on a mouse's address |
+| 2016 | **KeySniffer** (Bastille): cheap keyboards sending keystrokes in clear | No encryption at all |
+| 2019 | Unifying key extraction from a recorded pairing, and injection on encrypted devices (Marcus Mengs and others) | Pairing that exposes the key material on the air; weak handling of encrypted reports |
+
+Fixes and what to do from Linux:
+- Unifying receivers with Nordic chips can be updated. **fwupd** knows them: `fwupdmgr get-devices` lists the receiver and its firmware, `fwupdmgr update` installs fixes from LVFS. Receivers built on other chips couldn't be updated: replace them.
+- The kernel's `hid-logitech-dj` and `hid-logitech-hidpp` drivers expose the receiver and its paired devices; **Solaar** shows them, pairs and unpairs, and warns about receivers with old firmware. Unpair devices that are no longer used.
+- Logitech's newer **Bolt** receivers use Bluetooth LE with security; Bluetooth keyboards with LE Secure Connections pairing ([Bluetooth note](../bluetooth/bluetooth_v1_2026-11-21.md)) or a cable are the choice for an administrator's desk.
+- In an audit, a 2.4 GHz HID receiver is a USB keyboard that anybody within range may be able to type on: treat unknown receivers on servers and kiosks as findings.
+
+The common lessons for section 13: **authenticate every packet**, never let a device class (mouse) do what another class (keyboard) may do, and don't send keys over the air during pairing.
+
+---
+
+## 13. Securing a proprietary link
+
+### What the chip gives you
+
+An address and a CRC. The address filters packets; it is sent in clear in every packet and found by sniffing in minutes (section 19). The CRC detects noise; anybody can compute it. With no further work, a proprietary link has these properties:
+
+| Threat | Possible? | What it takes |
+|---|---|---|
+| **Eavesdropping** | Yes | The same chip, the channel and the address; or an SDR |
+| **Replay** | Yes | A recording |
+| **Injection and spoofing** | Yes | The same chip, the address and the payload format |
+| **Jamming** | Always, on any radio | A transmitter on the channel (illegal) |
+| **Cloning a device** | Yes | Read the firmware or the keys out of one device |
+| **Battery drain** | Often | Packets that make a device wake up, answer or retry |
+
+The goal is not to make attacks impossible (jamming never is) but to make them **detectable** and **local**: an injected or replayed packet is rejected, a jammed sensor raises an alarm, and a key extracted from one sensor opens nothing else.
+
+### Design goals for the greenhouse link
+
+1. **Integrity and authenticity of every packet** (mandatory): a MIC computed with a key the attacker doesn't have.
+2. **Freshness**: a counter that never repeats, checked by the receiver.
+3. **Confidentiality** of the readings (cheap once you have an AEAD cipher; useful for occupancy-like data).
+4. **One key per device**, so extracting one sensor's key exposes one sensor.
+5. **Recovery** after a battery change or a reset, without manual resynchronization.
+6. Fit in **32 bytes** with the nRF24L01+, on a small MCU, without draining the battery.
+
+### The frame
+
+**AES-128 in CCM mode** fits these constraints: the same construction as Bluetooth LE and IEEE 802.15.4 (CCM*), an AES engine in almost every radio MCU, standard implementations (PSA Crypto or mbedTLS on the MCU, the Python `cryptography` package on the gateway). It encrypts the payload and authenticates the payload plus a header sent in clear (the **associated data**).
+
+```text
+ 0      1            5            9                         17          21
+ ┌──────┬────────────┬────────────┬─────────────────────────┬───────────┐
+ │ 11   │ node ID    │ counter    │ encrypted readings (8)  │ MIC (4)   │
+ └──────┴────────────┴────────────┴─────────────────────────┴───────────┘
+ └─────── associated data: authenticated, in clear ─┘
+ Nonce (13 bytes) = node ID (4) │ counter (4) │ version and type (1) │ 00 00 00 00
+```
+
+- **The MIC length** is a trade-off with the 32-byte payload: 4 bytes means an attacker has a 1 in 2³² chance per forged packet. At the link's best rate (a packet every millisecond), that is on average 25 days of continuous transmission per success, which the gateway notices long before (it logs every MIC failure). Use **8 bytes** for commands to actuators.
+- **The nonce must never repeat with the same key**, or CCM leaks the XOR of two plaintexts and allows forgeries. The node ID and the counter make it unique per node; the key per node makes it unique even if two nodes shared an ID by mistake.
+- **The header is authenticated**: changing the node ID or the counter in transit breaks the MIC.
+
+### Counters that survive a reset
+
+A counter in RAM restarts at zero after a battery change, and the gateway would then reject everything (or worse, a careless gateway would accept old values). Keep it in flash without writing flash for every packet:
+
+```text
+At boot:   stored = read_flash()                  # e.g. 3072
+           write_flash(stored + 1024)             # reserve the next block before using it
+           counter = stored                       # use 3072 to 4095
+Each frame: counter += 1
+           if counter == reserved limit: write_flash(limit + 1024)
+```
+
+A reset skips at most 1024 values: harmless with a 32-bit counter (four billion values, more than a thousand years at one frame a minute). Flash wear: one write per 1024 frames or per boot. Never derive a nonce from a random 32-bit number (two frames share one after about 65 000 frames, by the birthday bound) or from a clock alone.
+
+### Keys
+
+- **Diversify**: the gateway holds a **master key**; each node holds only `K_node = AES-CMAC(master, "greenhouse-node-key" ‖ node ID)`, computed at production. The gateway recomputes it from the node ID it reads in the header.
+- **Provision by wire or by proximity** (a programming cable, NFC, a QR code read by the installer's phone), never in clear over the air: that is the S0 lesson of section 9 and the Unifying lesson of section 12. If you need over-the-air pairing, use an authenticated key exchange (ECDH with an out-of-band check, as Z-Wave S2 and BLE LE Secure Connections do).
+- Store the master key on the gateway readable only by the gateway service (`0600`, its own user), or in a TPM or secure element when the board has one.
+- Reserve bits for a **key version** in the header so keys can be rotated.
+- **Debug ports**: a key in a sensor's flash is as safe as the MCU's read-out protection. Enable it in production (section 20).
+
+### Commands to actuators
+
+A sensor report going stale is harmless; a command replayed to a valve or a lock is not. For downlink:
+- Send commands in **ACK payloads** (section 7), with the gateway's own counter per node, and the node rejecting any counter that is not higher than the last one it accepted.
+- For anything that opens, unlocks or starts a motor, use **challenge-response**: the node includes a fresh random value in its uplink, and the command must carry it inside the authenticated data. A recorded command is then useless a second later, which also defeats the RollJam pattern of section 12.
+- Relay attacks (forwarding a whole exchange to a device far away) need distance bounding: see the [UWB note](../uwb/uwb_v1_2026-11-26.md).
+
+### Jamming and silence
+
+You can't prevent jamming, but you can notice it:
+- **Supervision**: the gateway knows each node's period (60 s) and raises an alarm after, for example, 5 missing reports. Alarm systems call this supervision; it also catches flat batteries and fallen antennas.
+- **Energy without packets**: an `RPD` that stays set (or an RSSI that stays high on a smarter radio) while no valid packet arrives points to interference or jamming, not to a dead node.
+- Log MIC failures and counter rejections per node: a steady trickle is a bug, a burst is somebody trying.
+
+### Reference code: the gateway's side of the frame
+
+Illustrative Python 3, using the `cryptography` package (`apt install python3-cryptography`). The node does the same with its MCU's crypto library (for example `psa_aead_encrypt()` with `PSA_ALG_AEAD_WITH_SHORTENED_TAG(PSA_ALG_CCM, 4)` in PSA Crypto):
+
+```python
+#!/usr/bin/env python3
+"""greenhouse_frame.py: encode and verify the greenhouse sensor frame (illustrative)."""
+import struct
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers import algorithms
+from cryptography.hazmat.primitives.ciphers.aead import AESCCM
+from cryptography.hazmat.primitives.cmac import CMAC
+
+VTYPE_MEASUREMENT = 0x11                # version 1, type 1
+HEADER = struct.Struct("<BII")          # version/type, node ID, counter: 9 bytes
+READING = struct.Struct("<hHHH")        # 0.01 °C, 0.01 %, soil raw, battery mV: 8 bytes
+MIC_LEN = 4
+FRAME_LEN = HEADER.size + READING.size + MIC_LEN   # 21
+
+
+def node_key(master_key: bytes, node_id: int) -> bytes:
+    """Per-node key: AES-CMAC(master, label || node ID)."""
+    mac = CMAC(algorithms.AES(master_key))
+    mac.update(b"greenhouse-node-key" + struct.pack("<I", node_id))
+    return mac.finalize()
+
+
+def _nonce(vtype: int, node_id: int, counter: int) -> bytes:
+    return struct.pack("<IIB", node_id, counter, vtype) + bytes(4)   # 13 bytes
+
+
+def encode(key: bytes, node_id: int, counter: int,
+           temp_c: float, hum_pct: float, soil: int, batt_mv: int) -> bytes:
+    """What the node sends. Used here for tests and for a node simulator."""
+    header = HEADER.pack(VTYPE_MEASUREMENT, node_id, counter)
+    plain = READING.pack(round(temp_c * 100), round(hum_pct * 100), soil, batt_mv)
+    sealed = AESCCM(key, tag_length=MIC_LEN).encrypt(
+        _nonce(VTYPE_MEASUREMENT, node_id, counter), plain, header)
+    return header + sealed                 # ciphertext followed by the MIC
+
+
+class FrameError(Exception):
+    pass
+
+
+def decode(frame: bytes, master_key: bytes, last_counter: dict[int, int]) -> dict:
+    """Verify and decrypt one frame. last_counter maps node ID -> last accepted counter
+    and is updated only for a frame that passes every check."""
+    if len(frame) != FRAME_LEN:
+        raise FrameError(f"length {len(frame)}")
+    vtype, node_id, counter = HEADER.unpack_from(frame)
+    if vtype != VTYPE_MEASUREMENT:
+        raise FrameError(f"version/type {vtype:#04x}")
+    if node_id not in last_counter:
+        raise FrameError(f"unknown node {node_id:#010x}")
+    if counter <= last_counter[node_id]:
+        raise FrameError(f"replay or old frame from {node_id:#010x}: {counter}")
+    try:
+        plain = AESCCM(node_key(master_key, node_id), tag_length=MIC_LEN).decrypt(
+            _nonce(vtype, node_id, counter), frame[HEADER.size:], frame[:HEADER.size])
+    except InvalidTag:
+        raise FrameError(f"bad MIC from {node_id:#010x}") from None
+    last_counter[node_id] = counter        # persist this before acting on the data
+    t, h, soil, batt = READING.unpack(plain)
+    return {"node": f"{node_id:08x}", "counter": counter, "temperature_c": t / 100,
+            "humidity_pct": h / 100, "soil_raw": soil, "battery_mv": batt}
+
+
+if __name__ == "__main__":
+    master = bytes.fromhex("000102030405060708090a0b0c0d0e0f")   # placeholder: never use
+    node = 0x4E520001
+    counters = {node: 3071}
+    f = encode(node_key(master, node), node, 3072, 21.37, 64.5, 512, 2950)
+    print(len(f), f.hex(" "))
+    print(decode(f, master, counters))
+    try:
+        decode(f, master, counters)                 # the same frame again
+    except FrameError as e:
+        print("rejected:", e)
+```
+
+Expected shape of the output (the ciphertext bytes depend on the key):
+
+```text
+21 11 01 00 52 4e 00 0c 00 00 ...
+{'node': '4e520001', 'counter': 3072, 'temperature_c': 21.37, 'humidity_pct': 64.5, 'soil_raw': 512, 'battery_mv': 2950}
+rejected: replay or old frame from 0x4e520001: 3072
+```
+
+The order of checks matters: cheap checks first (length, type, known node, counter), the MIC next, and the counter is **updated only after the MIC verified**, otherwise an attacker could push a node's counter to the maximum with forged packets and lock it out.
+
+### Checklist
+
+| Check | Why |
+|---|---|
+| Every packet carries a MIC over header and payload | Authenticity; the CRC is not one |
+| Counter in the nonce, checked and stored by the receiver after verification | Replay protection without locking out a node |
+| Counter persisted in blocks on the node | Survives resets without reusing nonces |
+| One key per device, diversified from a master on the gateway | One extracted device is one compromised device |
+| Keys provisioned by wire or proximity, or by an authenticated key exchange | Pairing in clear is the most attacked moment |
+| Commands use a stronger MIC and challenge-response | Recorded commands are useless |
+| Supervision of silent nodes, logging of MIC failures | Jamming and attacks become visible |
+| Read-out protection on, debug port locked in production | Keys stay in the device |
+| A version field | Change the format or the keys later |
+
+---

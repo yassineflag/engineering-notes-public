@@ -2,7 +2,7 @@
 
 A water meter in a basement sends a few bytes every few minutes. Upstairs, a Linux gateway has to answer three questions. Did the radio receive the whole frame? Does it belong to the meter installed downstairs? What volume and time should the database record? This note follows one reading from antenna to database and shows where to put a test at each step.
 
-The radio sections also apply to battery sensors and proprietary packet links. They cover OOK and FSK, channel bandwidth, crystal error, antennas, airtime and shared-channel capacity. The metering sections use European Wireless M-Bus (wM-Bus) and the Open Metering System (OMS) as a worked example. LoRa has its own [LoRa and LoRaWAN note](../lora/lora_v1_2026-11-22.md).
+The radio sections also apply to battery sensors and proprietary packet links. They cover OOK and FSK, channel bandwidth, crystal error, antennas, airtime and shared-channel capacity. The metering sections use European Wireless M-Bus (wM-Bus) and the Open Metering System (OMS) as a worked example. LoRa has its own [LoRa and LoRaWAN note](../lora/lora_v1_2026-11-22.md). Z-Wave, EnOcean, telemetry modules and 2.4 GHz packet radios are in the [Proprietary ISM radios note](../proprietary-ism-radios/proprietary-ism-radios_v1_2026-12-03.md).
 
 **Assumptions**
 

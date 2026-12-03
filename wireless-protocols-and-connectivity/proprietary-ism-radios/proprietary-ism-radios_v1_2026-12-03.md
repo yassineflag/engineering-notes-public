@@ -189,7 +189,8 @@ flowchart LR
 | Plug | Z-Wave Plus plug with metering | S2 Authenticated, repeater | Node 3 |
 | EnOcean gateway | EnOcean USB 300 (TCM 310 module) | 868.3 MHz, ESP3 at 57600 bit/s | Receives and sends EnOcean telegrams (section 17) |
 | Rocker switch | Battery-less rocker (PTM 215 class), kinetic energy harvester | EEP F6-02-01, sender ID `05 1A 2B 3C` (placeholder) | Turns the greenhouse light on and off through the gateway |
-| Window contact | Solar-powered contact (STM 3xx class) | EEP D5-00-01 | Greenhouse vent open or closed |
+| Window contact | Solar-powered contact (STM 3xx class) | EEP D5-00-01, sender ID `04 10 AA 01` (placeholder) | Greenhouse vent open or closed |
+| Air temperature sensor | Solar-powered room sensor | EEP A5-02-05, sender ID `04 10 AA 02` (placeholder) | Greenhouse air temperature |
 | SiK radios | A pair of SiK-firmware telemetry radios, 433 MHz European version, wire antennas | NET ID 25, 64 kb/s air rate, power and duty cycle set for the 433 MHz SRD band (section 11) | A transparent serial link to the pump controller 120 m away |
 | Dev laptop | Crazyradio PA (nRF24LU1+ with a power amplifier), RTL-SDR, ANT USB-m stick | Research firmware on the Crazyradio for section 19 | Captures **our own** sensors, decodes our own heart rate strap (section 18) |
 
@@ -1945,7 +1946,7 @@ First configuration, in the web interface on port 8091 (Settings):
 
 ```bash
 $ mosquitto_sub -h 192.168.10.21 -t 'zwave/#' -v
-zwave/greenhouse_plug/switch_binary/endpoint_0/currentValue {"time":1764835200000,"value":false}
+zwave/greenhouse_plug/switch_binary/endpoint_0/currentValue {"time":1796342400000,"value":false}
 $ mosquitto_pub -h 192.168.10.21 -t 'zwave/greenhouse_plug/switch_binary/endpoint_0/targetValue/set' -m true
 ```
 
@@ -2352,3 +2353,200 @@ An RTL-SDR tunes up to about 1.7 GHz: fine for 433 and 868 MHz, useless at 2.4 G
 | Read a sensor's flash with a debugger | Fails: read-out protection is on (section 20) |
 
 ---
+
+## 20. Designing your own link: packet, battery, production and regulation
+
+### Before you start
+
+Go back to the table at the end of section 3. A proprietary link is the right choice when you own both ends **and** a standard costs you something measurable (battery life, latency, unit cost, range), not because a module is cheap. Count the work: firmware on both sides, the security of section 13, provisioning, a gateway, updates, radio tests. A BLE or Thread module comes with most of that done.
+
+### The packet
+
+| Decision | Recommendation |
+|---|---|
+| Version and type | First byte, always: the only way to change the format later |
+| Addressing | One radio address per network, a node ID in the payload (section 7's pipes are too few for a fleet) |
+| Byte order | Little-endian, stated in the format document, as in most radio specifications |
+| Freshness and integrity | Counter and MIC (section 13); don't count on the radio's CRC for anything but noise |
+| Size | Fit one packet: 32 bytes on an nRF24L01+. Fragmentation is a protocol of its own |
+| Acknowledgment | Hardware ACK for the link; an application-level acknowledgment only where the application needs to know (commands) |
+| Downlink | ACK payloads for battery nodes (section 7), so nodes never listen on their own |
+| Timing | Jitter on every periodic transmission (section 6) |
+| Diagnostics | A spare field or a periodic status packet: battery, retries of the previous packet, firmware version, reset reason |
+
+Write the format in a document with a **golden frame** in hex (header, plaintext, key, expected ciphertext and MIC) that the firmware's and the gateway's tests both check, as the [sub-GHz note](../sub-ghz-metering/sub-ghz-wireless_v1_2026-11-28.md) recommends for its packet links.
+
+### Battery budget
+
+The greenhouse sensor, per report (illustrative, from the data sheet values of section 7 and rule-of-thumb MCU values):
+
+| Phase | Time | Current | Charge |
+|---|---|---|---|
+| Radio crystal start-up | 1.5 ms | about 0.4 mA | 0.6 µC |
+| TX settling | 130 µs | about 8 mA | 1.0 µC |
+| Packet, 21 bytes at 1 Mb/s | 241 µs | 11.3 mA | 2.7 µC |
+| Turnaround and ACK | about 200 µs | 13.1 mA | 2.6 µC |
+| MCU awake: sensors, AES-CCM, SPI | about 5 ms | about 2 mA | 10 µC |
+| **Total** | | | **about 17 µC** |
+
+One report a minute is 17 µC / 60 s ≈ **0.3 µA** on average. The sleep current is larger: the nRF24L01+ in power down (0.9 µA), the MCU in its lowest mode with an RTC running (1 to 3 µA), the sensors and regulators (1 µA or more): call it **4 µA**. Two AA alkaline cells (about 2000 mAh usable to the radio's 1.9 V minimum) would last for decades at 4.3 µA, so the cells' shelf life sets the limit, not the radio. Conclusions that hold for most such designs (rule of thumb):
+- **Sleep current dominates** below a report every few seconds: measure it with a meter that resolves microamps, on the finished board, in every state the firmware can sleep in.
+- Retries cost about 5 µC each: a bad link (section 15) halves the radio budget, not the battery life.
+- **Clone modules** often draw tens of microamps in power down, which then dominates everything.
+- A **coin cell** (CR2032) can't deliver 13 mA peaks without a voltage drop that resets the radio near the end of its life: add a 100 µF low-leakage capacitor and measure the voltage during the ACK window at the cell's end-of-life voltage.
+- The same arithmetic for a Z-Wave sleeping sensor: its **Wake Up interval** and its reporting thresholds are the battery knobs (section 9).
+
+### Production
+
+| Step | What it checks or does |
+|---|---|
+| Program firmware and a **unique node ID** | From the MCU's factory ID or a serial number database |
+| Inject the **node key** (diversified from the master, section 13) and the initial counter | In the fixture, from a key server that logs which ID got which key version; never in the firmware image |
+| **Frequency**: carrier test in a shielded box or by cable | Crystal and load capacitors (section 5) |
+| **Conducted or coupled power** | PA, matching, antenna connection |
+| **Functional radio test**: 100 packets to a golden receiver | Packet error rate and RSSI inside a window |
+| **Sleep current** | The battery budget above |
+| Enable **read-out protection**, lock debug | Keys stay in the device |
+| Print the ID (and a QR code for the installer) | Teach-in on site |
+| Record the results by serial number | Traceability for returns |
+
+### Firmware updates
+
+A sensor on an nRF24L01+ with a small MCU usually can't be updated in the field: ship it right or plan a cable. A design on an nRF5 SoC can take updates over BLE (with a bootloader such as MCUboot and signed images) or over ESB through the gateway. Either way, **sign** the images, refuse older versions (rollback protection), and keep the update path tested in production. In the EU, the **Cyber Resilience Act** (Regulation (EU) 2024/2847, vulnerability reporting obligations from September 2026, the rest from December 2027) expects security updates for the support period of products with digital elements; a gateway that can't be updated is a problem there.
+
+### Regulation and certification
+
+| Market | What the product needs (summary; the gateway and the sensor each need their own) |
+|---|---|
+| EU | RED: EN 300 328 (2.4 GHz) or EN 300 220 (sub-GHz) radio tests, EN 301 489-1 and -3 or -17 EMC, EN 62368-1 safety, RF exposure; EN 18031 for internet-connected radio equipment (the gateway clearly; whether a sensor that only talks to the gateway is in scope is a question for the standard and your notified body); declaration of conformity and technical file; CE marking |
+| US | FCC Part 15 subpart C certification by a TCB (FCC ID), Part 15 subpart B for the digital circuits |
+| Canada | ISED RSS-247 or RSS-210, RSS-Gen |
+| Japan | MIC technical conformity certification |
+| Ecosystems | Z-Wave Alliance certification for Z-Wave products; EnOcean Alliance and ANT+ certification for their logos and interoperability claims; nothing for your own link |
+
+A **pre-certified module** (radio, crystal, shield, antenna) used within its conditions saves most of the radio tests, not the product-level ones. The EN 300 328 tests that surprise first-time designs: receiver blocking (since V2.2.1), adaptivity once the EIRP exceeds 10 dBm, and spurious emissions from a PA module on a long cable.
+
+---
+
+## 21. Troubleshooting
+
+### Method
+
+Work up from the host interface and don't go further until a step passes:
+
+```mermaid
+flowchart TD
+    A{"Host talks to the radio?<br/>register read-back, version reply,<br/>Serial API ACK, ESP3 response"} -->|no| H["Wiring, power, SPI device,<br/>serial path, baud rate, permissions,<br/>another program on the port, ModemManager"]
+    A -->|yes| B{"Radios configured the same?<br/>channel, rate, address or network ID,<br/>CRC, payload mode, region"}
+    B -->|no| C["Read back both ends' settings<br/>and compare field by field"]
+    B -->|yes| D{"Packets on the air?<br/>sniffer, SDR, energy scan"}
+    D -->|no| T["Transmitter: CE pulse, MAX_RT stuck,<br/>supply droop, antenna"]
+    D -->|yes| E{"Receiver accepts them?"}
+    E -->|no| R["Address byte order, clone differences,<br/>frequency error, interference"]
+    E -->|yes| F{"Application accepts them?"}
+    F -->|no| S["Keys, nonce, counters, format version,<br/>teach-in tables, security class"]
+    F -->|yes| G["Reliability: collisions, Wi-Fi,<br/>range, battery, host latency"]
+```
+
+### Symptoms
+
+| Symptom | Where to look first |
+|---|---|
+| nRF24L01+ registers read `00` or `FF` | MISO not connected, CSN on the wrong line, no 3.3 V, wrong `spidev` device, SPI mode not 0 |
+| Registers read back mostly right, with flipped bits | Wires too long for the SPI clock, marginal supply: lower the clock to 1 MHz, add decoupling |
+| Both ends configured, nothing received | Channel, rate (`RF_DR_LOW` and `RF_DR_HIGH`), address **byte order** (section 7), address width, CRC length, dynamic against static payload, `EN_AA` on one side only |
+| The PTX reports `MAX_RT`, but the PRX receives the data (and drops duplicates) | The PTX doesn't get the ACK: `RX_ADDR_P0` not equal to `TX_ADDR`, `ARD` too short for an ACK payload, a clone with the inverted `NO_ACK` bit |
+| The transmitter sends one packet, then nothing | `MAX_RT` not cleared in `STATUS` (section 7) |
+| Works from a bench supply, fails from the board or batteries | Supply droop at TX or RX peaks: PA+LNA modules, missing capacitor, coin cell at end of life |
+| Works at 1 m, fails at 5 m | Detuned antenna (enclosure, battery behind it), crystal error, a PA module without its shield, channel on top of a Wi-Fi network: run the energy scan (section 15) |
+| Losses at certain hours | Wi-Fi traffic peaks, a microwave oven, a neighbor's new access point on channel 13 |
+| nRF52 ESB and nRF24L01+ don't talk | Base address and prefix split or order (section 8), `ESB_PROTOCOL_ESB_DPL` against static, bit rate, CRC length, turnaround timing |
+| Gateway: every frame has a bad MIC | Key diversification label or node ID byte order, nonce layout, associated data range, tag length: check against the golden frame (section 20) |
+| Gateway: replay errors after a sensor's battery change | The node didn't persist or reserve its counter before using it (section 13) |
+| Gateway: CPU busy, packets late or lost | Polling instead of waiting on the IRQ edge, logging every packet to a slow SD card, a co-processor needed (section 16) |
+| Z-Wave device doesn't include | Still in another network (exclude it first), region mismatch, out of range (Network-Wide Inclusion, move it closer), wrong DSK PIN |
+| Z-Wave interview never ends | Sleeping device: wake it up repeatedly or wait for its interval |
+| Lock included with S0 or no security | The downgrade of section 9, or a controller without S2 keys set: exclude and include again |
+| Z-Wave commands slow or lost | Dead nodes in routes, a repeater moved or switched off, FLiRS beams: heal or rebuild routes, check the Zniffer |
+| Z-Wave stick not found after a reboot | `/dev/ttyACM0` changed: use the by-id or udev name (section 14) |
+| EnOcean gateway receives nothing | Wrong frequency variant (868 against 902 MHz), baud rate other than 57600, another program on the port |
+| EnOcean switch works, solar sensor silent | Not enough light to charge it; a first teach-in telegram missing (LRN bit) |
+| EnOcean actuator ignores the gateway | Not taught in to the gateway's base ID; sending from the chip ID instead |
+| SiK radios don't link | `NETID`, air speed, frequencies, channels or `ECC` differ; one end changed locally before the remote |
+| SiK link drops under load | Duty cycle reached, buffer overflow without flow control, `MAX_WINDOW` |
+| Modbus over SiK times out | RTU framing by silence doesn't survive packetization (section 18) |
+| XBee doesn't answer `+++` | It is in API mode: use API frames; guard times not respected |
+| XBee frames ignored | Checksum, length, or escaping with `AP=2` (section 18) |
+| ANT channel never receives | Network key, RF frequency 57, period, device type; the stick held by another program |
+| A device misbehaves right after being plugged in | ModemManager probing it with AT commands: `ID_MM_DEVICE_IGNORE` (section 14) |
+
+### A useful bug report
+
+For your own link: both ends' firmware versions and full register or parameter dumps, the golden frame result, the gateway's counters (frames, rejected by reason, offline events), an energy scan of the channel, and if possible a capture of the failure. For an ecosystem: the host software and version, the stick's model and firmware, the device's model and firmware, the debug log of the minutes of the problem, and a Zniffer capture or the raw ESP3 packets.
+
+---
+
+## 22. Not covered here
+
+Topics for other notes:
+
+- **Standard stacks:** [Wi-Fi](../wifi/wifi_v1_2026-11-01.md), [Bluetooth](../bluetooth/bluetooth_v1_2026-11-21.md), [Zigbee and 802.15.4](../802-15-4-zigbee-thread/zigbee_v1_2026-12-01.md), Thread and Matter (a later note), [LoRa and LoRaWAN](../lora/lora_v1_2026-11-22.md).
+- **Sub-GHz packet radios and metering:** CC1101-class transceivers, OOK sensors, Wireless M-Bus and OMS, Wi-SUN ([Sub-GHz Wireless](../sub-ghz-metering/sub-ghz-wireless_v1_2026-11-28.md)).
+- **DECT ULE**, in the 1.9 GHz DECT band, and other licence-exempt bands outside ISM.
+- **Vendor proprietary stacks** on 802.15.4 radios: Silicon Labs Connect, TI 15.4-Stack, Microchip MiWi.
+- **Hobby RC protocols** in depth, ExpressLRS and CRSF; drone telemetry beyond SiK.
+- **Car keys**, passive keyless entry and relay attacks ([UWB note](../uwb/uwb_v1_2026-11-26.md) for distance bounding).
+- **RF design**: matching networks, antenna design and radiated tests ([hardware/rf/](../../hardware/rf/)); SDR techniques in depth ([SDR note](../../hardware/sdr/sdr_v1_2026-11-12.md)).
+- **A kernel driver** for a packet transceiver ([device drivers note](../../os-and-firmware/embedded-linux/linux-kernel-device-driver-development/device-drivers_v1_2026-11-19.md)).
+
+---
+
+## References
+
+Data sheets and specifications:
+
+| Topic | Document |
+|---|---|
+| nRF24L01+ | Nordic Semiconductor, *nRF24L01+ Single Chip 2.4GHz Transceiver Product Specification v1.0* |
+| ESB and Gazell on nRF5 | nRF Connect SDK documentation: Enhanced ShockBurst (`subsys/esb`) and Gazell (`subsys/gazell`); nRF5 SDK documentation for older projects; <https://docs.nordicsemi.com> |
+| CC2500 | Texas Instruments, *CC2500 Low-Cost Low-Power 2.4 GHz RF Transceiver* data sheet; SmartRF Studio |
+| SX1280 | Semtech, *SX1280/SX1281 Long Range, Low Power, 2.4 GHz Transceiver* data sheet |
+| ANT and ANT+ | ANT Wireless, *ANT Message Protocol and Usage*; ANT+ device profiles (heart rate and others) after registration: <https://www.thisisant.com> |
+| Z-Wave | ITU-T Recommendation G.9959 (PHY and MAC); Z-Wave Alliance specifications (application layer, command classes, security S2, Serial API host application programming guide): <https://z-wavealliance.org> |
+| EnOcean | ISO/IEC 14543-3-10; EnOcean Serial Protocol 3 (ESP3) specification; EnOcean Equipment Profiles (EEP): <https://www.enocean-alliance.org> |
+| SiK | SiK firmware and its documentation: <https://github.com/ArduPilot/SiK>; ArduPilot's SiK radio pages |
+| XBee | Digi XBee user guides for the module family (API frames, AT commands); XCTU |
+| KeeLoq | Microchip HCS301 data sheet |
+
+Linux and host software:
+
+- spidev: <https://docs.kernel.org/spi/spidev.html>; libgpiod: <https://git.kernel.org/pub/scm/libs/libgpiod/libgpiod.git>
+- RF24 and pyRF24: <https://github.com/nRF24/RF24>, <https://github.com/nRF24/pyRF24>
+- Z-Wave JS and Z-Wave JS UI: <https://zwave-js.github.io>, <https://github.com/zwave-js/zwave-js-ui>
+- Python `enocean` package: <https://github.com/kipe/enocean>
+- digi-xbee: <https://github.com/digidotcom/xbee-python>
+- openant: <https://github.com/Tigge/openant>
+- Solaar: <https://pwr-solaar.github.io/Solaar/>; fwupd and LVFS: <https://fwupd.org>
+- python-cryptography (AESCCM, CMAC): <https://cryptography.io>; paho-mqtt: <https://eclipse.dev/paho/>; pyserial: <https://pyserial.readthedocs.io>
+- Universal Radio Hacker: <https://github.com/jopohl/urh>; inspectrum: <https://github.com/miek/inspectrum>; rtl_433: <https://github.com/merbanan/rtl_433>
+- Bastille nrf-research-firmware and gr-nordic: <https://github.com/BastilleResearch>; Crazyradio PA: Bitcraze documentation
+
+Security research:
+
+- Travis Goodspeed, *Promiscuity is the nRF24L01+'s Duty* (blog post, 2011)
+- Bastille Networks, *MouseJack* and *KeySniffer* advisories and white papers (2016)
+- Samy Kamkar, *Drive It Like You Hacked It* (DEF CON 23, 2015: RollJam), and KeySweeper (2015)
+- Thomas Eisenbarth, Timo Kasper, Amir Moradi, Christof Paar, Mahmoud Salmasizadeh, Mohammad T. Manzuri Shalmani, *On the Power of Power Analysis in the Real World: A Complete Break of the KeeLoq Code Hopping Scheme* (CRYPTO 2008)
+- Sebastiaan Indesteege, Nathan Keller, Orr Dunkelman, Eli Biham, Bart Preneel, *A Practical Attack on KeeLoq* (EUROCRYPT 2008)
+- Pen Test Partners, *Z-Shave: exploiting Z-Wave downgrade attacks* (2018)
+- Marcus Mengs, Logitech Unifying vulnerabilities (2019, the "MouseJack follow-ups")
+
+Regulation (check for amendments before relying on values):
+
+- EU: Radio Equipment Directive 2014/53/EU; Commission Implementing Decision (EU) 2025/105 (short range devices); ETSI EN 300 328, EN 300 440, EN 300 220; EN 301 489-1, -3, -17; EN 18031 series; Cyber Resilience Act (Regulation (EU) 2024/2847)
+- US: 47 CFR §15.231, §15.247, §15.249
+- Japan: ARIB STD-T66 (2.4 GHz), ARIB STD-T108 (920 MHz)
+
+---
+
+Version 1 · 2026-12-03

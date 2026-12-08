@@ -890,7 +890,7 @@ Linux has no satellite subsystem. A satellite link reaches a Linux system in one
 | **A satellite IoT modem** (Iridium SBD, other message modems) | A UART speaking AT commands; messages, not IP | `serial`/`tty`, GPIOs for power and status | 17 |
 | **An NTN cellular module** | A cellular modem: AT ports, maybe a network interface for IP | USB serial (`option`, `cdc_acm`), `cdc_ether`, `qmi_wwan`, `cdc_mbim`, or a UART; ModemManager | 18 |
 | **A broadband terminal** | An Ethernet link with an IP service behind it | Ethernet, routing, firewall, traffic control | 19 |
-| **A receiver or ground station** | IQ samples or demodulated data from an SDR or a DVB tuner | USB, DVB subsystem, user-space tools | 8, 20 and the [SDR note](../../hardware/sdr/sdr_v1_2026-11-12.md) |
+| **A receiver or ground station** | IQ samples or demodulated data from an SDR or a DVB tuner | USB, DVB subsystem, user-space tools | 8, 20 and the [SDR note](../../hardware/sdr/sdr_v1.1_2026-12-08.md) |
 
 All four need **GNSS** for position and time: NTN modules for timing advance, applications for timestamps and pass predictions, terminals for pointing and regulation (section 16).
 
@@ -1630,7 +1630,7 @@ Topics for separate notes:
 
 - **Driving cellular modems from Linux in depth:** USB composition, QMI and MBIM, ModemManager and NetworkManager, firmware updates of modules, eSIM management.
 - **GNSS in depth:** constellations and signals, RTK and precise positioning, timing receivers, holdover, interference detection.
-- **Receiving satellites with an SDR:** weather satellites, Iridium and Inmarsat signals, amateur satellites, SatNOGS ground stations ([SDR note](../../hardware/sdr/sdr_v1_2026-11-12.md)).
+- **Receiving satellites with an SDR:** weather satellites, Iridium and Inmarsat signals, amateur satellites, SatNOGS ground stations ([SDR note](../../hardware/sdr/sdr_v1.1_2026-12-08.md)).
 - **Spacecraft and CubeSat engineering:** CCSDS protocols, TT&C, on-board computers and Linux in space.
 - **RF and antenna design:** patches, helices and phased arrays, filters and coexistence ([hardware/rf/](../../hardware/rf/)); modulation and coding ([hardware/baseband/](../../hardware/baseband/)).
 - **Satellite TV** and DVB reception beyond the basics of section 8.

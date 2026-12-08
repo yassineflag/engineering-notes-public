@@ -137,7 +137,7 @@ for start in range(0, len(hz), samples_per_bit):
     print(round(sum(window) / len(window)))
 ```
 
-The output in Hz is `29000, -21000, -21000, 29000`. Their midpoint is the 4 kHz offset. Half the tone spacing recovers the 25 kHz deviation. Here we know the symbol boundaries and the sample rate exceeds twice the largest absolute baseband frequency. A real burst needs filtering, carrier and clock estimation, sync detection and a CRC check. In a noisy gap even a tiny complex sample has a phase, so only estimate tone frequencies where the burst has usable amplitude. For recording formats and plotting I/Q, see the [SDR note](../../hardware/sdr/sdr_v1_2026-11-12.md).
+The output in Hz is `29000, -21000, -21000, 29000`. Their midpoint is the 4 kHz offset. Half the tone spacing recovers the 25 kHz deviation. Here we know the symbol boundaries and the sample rate exceeds twice the largest absolute baseband frequency. A real burst needs filtering, carrier and clock estimation, sync detection and a CRC check. In a noisy gap even a tiny complex sample has a phase, so only estimate tone frequencies where the burst has usable amplitude. For recording formats and plotting I/Q, see the [SDR note](../../hardware/sdr/sdr_v1.1_2026-12-08.md).
 
 ## 5. Link budget and antennas
 

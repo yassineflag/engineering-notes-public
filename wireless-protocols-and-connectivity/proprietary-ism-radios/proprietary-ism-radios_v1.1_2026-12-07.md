@@ -662,7 +662,7 @@ Little, and that is normal for this note:
 - **No subsystem** for nRF24, CC2500 or SX1280 packet radios in mainline. The kernel's IEEE 802.15.4 subsystem ([Zigbee note, section 13](../802-15-4-zigbee-thread/zigbee_v1_2026-12-01.md#13-linux-and-802154-the-kernel-subsystem-adapters-and-host-stacks)) is for 802.15.4 transceivers only. Out-of-tree drivers for the nRF24L01+ exist; user space over spidev is the usual path and the one used here.
 - **USB serial drivers** for the co-processors and modules: `cdc_acm` (most modern sticks, the nRF52840 dongle, 800-series Z-Wave sticks), `cp210x`, `ftdi_sio` and `ch341` for sticks with a USB-UART bridge.
 - **HID drivers** for wireless keyboard receivers (`hid-logitech-dj` and friends, [remote controls note](remote-controls-and-keyboards/remote-controls-and-keyboards_v1_2026-12-07.md)).
-- `spidev`, the GPIO character device (libgpiod), and for SDRs the `dvb_usb_rtl28xxu` driver that must be kept away from the RTL-SDR (blacklist it, as the [SDR note](../../hardware/sdr/sdr_v1_2026-11-12.md) shows).
+- `spidev`, the GPIO character device (libgpiod), and for SDRs the `dvb_usb_rtl28xxu` driver that must be kept away from the RTL-SDR (blacklist it, as the [SDR note](../../hardware/sdr/sdr_v1.1_2026-12-08.md) shows).
 
 ### Serial devices: names, permissions and ModemManager
 
@@ -707,7 +707,7 @@ Every technique here is for **your own devices**: checking that your encryption 
 |---|---|
 | **URH** (Universal Radio Hacker) | Record, find the modulation, symbol rate and deviation automatically, demodulate, then label fields and compare messages; a fuzzing and simulation mode for your own devices |
 | **inspectrum** | Measure symbol timing and frequencies on a recording by eye |
-| **rtl_433** | Hundreds of known OOK and FSK sensor decoders; `-A` analyzes unknown pulses ([SDR note](../../hardware/sdr/sdr_v1_2026-11-12.md), [sub-GHz note](../sub-ghz-metering/sub-ghz-wireless_v1_2026-11-28.md#sdr-on-the-bench)) |
+| **rtl_433** | Hundreds of known OOK and FSK sensor decoders; `-A` analyzes unknown pulses ([SDR note](../../hardware/sdr/sdr_v1.1_2026-12-08.md), [sub-GHz note](../sub-ghz-metering/sub-ghz-wireless_v1_2026-11-28.md#sdr-on-the-bench)) |
 | **GNU Radio** | Your own demodulator; Bastille's `gr-nordic` blocks for ESB |
 
 An RTL-SDR tunes up to about 1.7 GHz: fine for 433 and 868 MHz, useless at 2.4 GHz. For ESB, ANT or CC2500 traffic use a HackRF or another SDR that covers 2.4 GHz, with a sample rate of at least twice the signal width (4 Msps or more for 2 Mb/s ESB).
@@ -850,7 +850,7 @@ Topics for other notes, beyond the protocol notes listed at the top:
 - **Vendor proprietary stacks** on 802.15.4 radios: Silicon Labs Connect, TI 15.4-Stack, Microchip MiWi.
 - **Hobby RC protocols** in depth, ExpressLRS and CRSF; drone telemetry beyond SiK.
 - **Car keys**, passive keyless entry and relay attacks ([UWB note](../uwb/uwb_v1_2026-11-26.md) for distance bounding).
-- **RF design**: matching networks, antenna design and radiated tests ([hardware/rf/](../../hardware/rf/)); SDR techniques in depth ([SDR note](../../hardware/sdr/sdr_v1_2026-11-12.md)).
+- **RF design**: matching networks, antenna design and radiated tests ([hardware/rf/](../../hardware/rf/)); SDR techniques in depth ([SDR note](../../hardware/sdr/sdr_v1.1_2026-12-08.md)).
 - **A kernel driver** for a packet transceiver ([device drivers note](../../os-and-firmware/embedded-linux/linux-kernel-device-driver-development/device-drivers_v1_2026-11-19.md)).
 
 ---

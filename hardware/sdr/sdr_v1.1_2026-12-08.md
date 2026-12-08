@@ -1,6 +1,6 @@
-# Software-Defined Radio: HackRF One and GNU Radio
+# Software-Defined Radio: Theory, Hardware and GNU Radio
 
-A software-defined radio (SDR) turns a slice of the radio spectrum into a stream of numbers, IQ samples, and leaves the rest of the radio to software: filtering, demodulation, decoding, and the reverse path for transmission. This note covers what happens between the antenna and those samples, what the samples mean, and how to choose and drive SDR hardware from Linux. It then builds receivers and transmitters with GNU Radio. The example device is a HackRF One on a Debian host. An RTL-SDR (receive only, cheap) and an ADALM-Pluto (full duplex) are the points of comparison.
+A software-defined radio (SDR) turns a slice of the radio spectrum into a stream of numbers, IQ samples, and leaves the rest of the radio to software: filtering, demodulation, decoding, and the reverse path for transmission. This note covers what happens between the antenna and those samples, what the samples mean, and the signal processing that turns them back into audio and bits. It compares SDR hardware from 30 € RTL-SDR dongles to USRPs, then builds receivers and transmitters with command-line tools and GNU Radio. The example device is a HackRF One on a Debian host; the RTL-SDR (receive only, cheap) and the ADALM-Pluto (full duplex) are the points of comparison.
 
 The protocol notes ([Wi-Fi](../../wireless-protocols-and-connectivity/wifi/wifi_v1_2026-11-01.md), [cellular](../../wireless-protocols-and-connectivity/cellular/cellular_v1_2026-11-02.md)) describe what a radio sends; this note is about the tools that let you see it and generate it. Part 1 gives the theory the rest relies on: sampling, complex baseband, filters, the FFT, noise and sensitivity, modulation and synchronization, each with a short example in NumPy or GNU Radio.
 
@@ -2071,4 +2071,4 @@ Books and courses:
 
 ---
 
-Version 1 · 2026-11-12
+Version 1.1 · 2026-12-08

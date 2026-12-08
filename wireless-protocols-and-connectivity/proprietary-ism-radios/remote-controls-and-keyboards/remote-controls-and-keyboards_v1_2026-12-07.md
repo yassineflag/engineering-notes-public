@@ -7,7 +7,7 @@ This note covers three device classes that show what happens when a proprietary 
 - **Wireless keyboards and mice:** from unencrypted keystrokes to MouseJack and the Unifying findings, and what to do from Linux with fwupd and Solaar.
 - **Lessons** for anybody designing their own link.
 
-It is one of the protocol notes of [Proprietary ISM Radios for Embedded Linux Engineers](../proprietary-ism-radios_v1.1_2026-12-07.md), whose section 8 designs a link that avoids these mistakes. The radios behind the keyboards are in the [nRF24L01+ and ESB note](../nrf24-esb/nrf24-esb_v1_2026-12-07.md); receiving OOK remotes with an SDR is in the [SDR note](../../../hardware/sdr/sdr_v1_2026-11-12.md).
+It is one of the protocol notes of [Proprietary ISM Radios for Embedded Linux Engineers](../proprietary-ism-radios_v1.1_2026-12-07.md), whose section 8 designs a link that avoids these mistakes. The radios behind the keyboards are in the [nRF24L01+ and ESB note](../nrf24-esb/nrf24-esb_v1_2026-12-07.md); receiving OOK remotes with an SDR is in the [SDR note](../../../hardware/sdr/sdr_v1.1_2026-12-08.md).
 
 **Conventions:** as in the overview. `$` is a shell on the dev laptop, `#` a root shell on the board. Bytes are written in hexadecimal without a prefix in frames and with `0x` in prose. **Normative** values come from a regulation, a standard or a vendor's specification or data sheet; **Rule of thumb** marks empirical values; **Vendor-dependent** or **firmware-dependent** marks behavior that varies between chips and firmware; **Illustrative** marks a file, script or output that shows the shape of a solution and needs adapting.
 
@@ -32,7 +32,7 @@ The cheapest 433.92 MHz remotes (sockets, gates, doorbells, alarm sensors) use e
 - **EV1527:** a 20-bit ID programmed at the factory plus 4 data bits (the buttons), preceded by a sync pulse. Each bit is a pulse and a gap in a 1:3 or 3:1 ratio (a `0` is short high and long low, a `1` long high and short low), with a basic period of a few hundred microseconds set by a resistor. The word repeats for as long as the button is held.
 - **PT2262:** address pins wired to high, low or floating (three states), so 8 address pins give 3⁸ = 6561 codes; often set with DIP switches or solder pads, often left at the factory default.
 
-The code never changes. **A recording is the key**: any SDR replays it, and with 6561 or even 2²⁰ codes, trying them all over the air is a matter of minutes to hours. `rtl_433` decodes most of these (see the [SDR note](../../../hardware/sdr/sdr_v1_2026-11-12.md) and the [sub-GHz note](../../sub-ghz-metering/sub-ghz-wireless_v1_2026-11-28.md#sdr-on-the-bench)). Use them for doorbells and sockets, not for doors.
+The code never changes. **A recording is the key**: any SDR replays it, and with 6561 or even 2²⁰ codes, trying them all over the air is a matter of minutes to hours. `rtl_433` decodes most of these (see the [SDR note](../../../hardware/sdr/sdr_v1.1_2026-12-08.md) and the [sub-GHz note](../../sub-ghz-metering/sub-ghz-wireless_v1_2026-11-28.md#sdr-on-the-bench)). Use them for doorbells and sockets, not for doors.
 
 ---
 

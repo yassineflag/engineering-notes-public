@@ -15,6 +15,7 @@ Every note aims to be practical, so you'll find configs and commands you can reu
 | [linux-systems-programming/](os-and-firmware/linux-systems-programming/) | System calls, processes, threads, IPC, file and socket I/O |
 | [software/](software/) | Language notes: [C](software/c/), [Bash](software/bash/) |
 | [hardware/](hardware/) | Electronics, boards, buses and peripherals: [analog](hardware/analog/), [digital](hardware/digital/), [signal processing](hardware/signal-processing/), [baseband](hardware/baseband/) (modulation, IQ, coding), [RF](hardware/rf/), [SDR](hardware/sdr/) |
+| [ai/](ai/) | |
 
 ## Latest notes
 

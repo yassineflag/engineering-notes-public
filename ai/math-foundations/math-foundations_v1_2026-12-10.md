@@ -20,6 +20,7 @@ The math needed to read, train and debug a machine learning model: linear algebr
 - [4. Probability](#4-probability)
 - [5. Statistics](#5-statistics)
 - [6. Optimization](#6-optimization)
+- [7. Gradient descent](#7-gradient-descent)
 
 ## 1. Where the math shows up
 
@@ -544,6 +545,126 @@ On the calibration problem with centered `x`, the sum of squared errors is lowes
 - **No gradient:** grid search, random search, Bayesian optimization. Right for a handful of hyperparameters.
 
 For anything larger: gradient descent.
+
+## 7. Gradient descent
+
+### The update rule
+
+```
+w = w - lr * gradient
+```
+
+Compute the gradient, take a small step downhill, repeat. The **learning rate** `lr` sets the size of the step.
+
+On the calibration problem with MSE, the gradients are:
+
+```
+e = p - y                        error of each sample
+dL/dw = 2 * mean(e * x)
+dL/db = 2 * mean(e)
+```
+
+Starting from zero with `lr = 0.1`:
+
+| Step | `w` | `b` | Loss | `dL/dw` | `dL/db` |
+|---|---|---|---|---|---|
+| 0 | 0 | 0 | 20.81 | -16.9 | -8 |
+| 1 | 1.69 | 0.80 | 0.541 | -2.67 | -1.33 |
+| 2 | 1.957 | 0.933 | 0.025 | | |
+| Limit | 1.96 | 1.06 | 0.008 | 0 | 0 |
+
+```python
+x = np.array([0., 1., 2., 3.])
+y = np.array([1.1, 2.9, 5.1, 6.9])
+w, b, lr = 0.0, 0.0, 0.1
+
+for step in range(200):
+    e = w * x + b - y
+    w -= lr * 2 * np.mean(e * x)
+    b -= lr * 2 * np.mean(e)
+# w -> 1.96, b -> 1.06
+```
+
+The loss stops at 0.008, not at 0: a line can't go through these four points. And `w` is close after two steps while `b` takes dozens: this is the narrow valley of section 6.
+
+### The learning rate
+
+The most important setting. On a bowl of curvature `a`, each step multiplies the distance to the minimum by `1 - lr*a`:
+
+| Learning rate | What happens |
+|---|---|
+| Far below `1/a` | Converges slowly |
+| `1/a` | Lands on the minimum in one step |
+| Between `1/a` and `2/a` | Jumps from side to side, still converges |
+| Above `2/a` | **Diverges**: the loss grows until it becomes NaN |
+
+The most curved direction sets the limit: `2 / 8.41 = 0.24` for the calibration problem. The flattest sets the duration. After centering `x`, the limit rises to `2 / 2.5 = 0.8` and both directions converge at about the same speed.
+
+In practice, try powers of 10 (0.1, 0.01, 0.001), keep the largest one for which the loss falls steadily, then refine by factors of 3.
+
+### Batch, stochastic, mini-batch
+
+| Variant | Samples per step | Trade-off |
+|---|---|---|
+| Batch | All | Exact gradient, slow steps |
+| Stochastic (SGD) | 1 | Very noisy, doesn't use the hardware well |
+| **Mini-batch** | 16 to 512 | The standard, often just called SGD |
+
+One **epoch** is one pass over the data: 50,000 samples in batches of 64 make 782 steps. The noise isn't only a defect, as it helps escape saddle points. Shuffle the data at every epoch, or the batches follow the order of the file.
+
+Changing the batch size changes the best learning rate. A common starting point is to scale them together.
+
+### Better optimizers
+
+| Optimizer | Update | Idea |
+|---|---|---|
+| SGD | `w -= lr * g` | The baseline |
+| Momentum | `v = 0.9 v + g`, then `w -= lr * v` | Builds up speed in consistent directions, cancels oscillations |
+| RMSProp | `s = 0.9 s + 0.1 g²`, then `w -= lr * g / (sqrt(s) + ε)` | One step size per parameter |
+| Adam | Momentum and RMSProp, with a correction for the first steps | Works with little tuning |
+| **AdamW** | Adam, with weight decay applied separately | The usual default for transformers |
+
+Adam in full:
+
+```python
+m = v = 0                      # one value per parameter in practice
+for t in range(1, steps + 1):
+    g = gradient(w)
+    m = 0.9 * m + 0.1 * g                  # running mean of g
+    v = 0.999 * v + 0.001 * g**2           # running mean of g squared
+    m_hat = m / (1 - 0.9**t)               # both start at 0: compensate
+    v_hat = v / (1 - 0.999**t)
+    w = w - lr * m_hat / (np.sqrt(v_hat) + 1e-8)
+```
+
+Its step is about `lr` whatever the size of the gradient, which makes it tolerant of badly scaled problems. It keeps two extra values per parameter, so it needs three times the memory of the weights alone.
+
+Starting points, to be tuned:
+
+| Case | Optimizer | Learning rate |
+|---|---|---|
+| Not sure | AdamW | 1e-3 |
+| Fine-tuning a transformer | AdamW | 1e-5 to 5e-5 |
+| Convolutional network, time to tune | SGD, momentum 0.9 | 0.01 to 0.1, with a schedule |
+
+### Schedules and clipping
+
+- **Decay:** big steps at first, small ones to finish. Cosine decay is common: `lr = 0.5 * lr_max * (1 + cos(π t / T))`.
+- **Warmup:** raise `lr` from 0 over the first few percent of the steps. Needed by most transformers.
+- **Clipping:** if `norm(g)` exceeds a limit (often 1), scale `g` down to it. Protects against exploding gradients.
+
+### Reading the loss curve
+
+| Symptom | Likely cause | Try |
+|---|---|---|
+| Loss becomes NaN or explodes | `lr` too high, `ln(0)`, bad data | Divide `lr` by 10, look for NaN in the inputs, clip |
+| Loss doesn't move | `lr` too low, wrong gradient, frozen layers | Check the gradient norms, multiply `lr` by 10 |
+| Loss falls, then oscillates | `lr` too high for the end | Add decay |
+| Training loss falls, validation loss rises | Overfitting | Early stopping, regularization, more data |
+| Both stay high | Underfitting | Bigger model, better features, longer training |
+| Validation far better than expected | Leakage (section 5) | Check the split |
+
+The best first test for any training code is to **overfit one batch**. Train on 10 samples without regularization: the loss must go almost to 0. If it doesn't, the bug is in the code, not in the data or the settings.
 
 ---
 

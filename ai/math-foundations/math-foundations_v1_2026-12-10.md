@@ -19,6 +19,7 @@ The math needed to read, train and debug a machine learning model: linear algebr
 - [3. Calculus](#3-calculus)
 - [4. Probability](#4-probability)
 - [5. Statistics](#5-statistics)
+- [6. Optimization](#6-optimization)
 
 ## 1. Where the math shows up
 
@@ -472,6 +473,77 @@ A **p-value** is the probability of a difference at least this large if the mode
 - Compare both models on the same samples, and look at the ones where they disagree (McNemar's test).
 - Train each one with several random seeds: the spread between seeds is often larger than the improvement.
 - Trying many variants finds lucky ones: with 20 useless ideas tested at the 5% level, the chance that at least one looks good is `1 - 0.95^20 = 64%`.
+
+## 6. Optimization
+
+Training is an optimization problem: find the parameters `w` that minimize a loss `L(w)`, usually an average over the samples plus a penalty.
+
+```
+minimize   L(w) = (1/n) sum loss(f(x_i; w), y_i)  +  λ penalty(w)
+```
+
+### Choosing the loss
+
+| Loss | Formula for one sample | Use | Behavior |
+|---|---|---|---|
+| MSE | `(p - y)²` | Regression | Outliers dominate. The best constant is the mean |
+| MAE | `abs(p - y)` | Regression with outliers | The best constant is the median |
+| Huber | Squared when small, linear when large | Regression with some outliers | A compromise between the two |
+| Binary cross-entropy | `-[y ln p + (1-y) ln(1-p)]` | Yes or no | Punishes confident errors |
+| Cross-entropy | `-ln p[right class]` | One class among several | The same |
+
+These aren't arbitrary. **Maximum likelihood** picks the parameters that make the observed data most probable, and minimizing minus its logarithm gives MSE if the noise is normal, MAE if it follows a Laplace distribution, and cross-entropy for classes. Choosing a loss means choosing an assumption about the errors.
+
+### The shape of the problem
+
+A **convex** loss is bowl-shaped: any minimum found is the global one. Linear regression and logistic regression are convex. Neural networks are not, and have:
+- **Local minima**, usually good enough in large networks.
+- **Saddle points**, flat but not minimal, where training slows down.
+- **Plateaus and ravines**, where the right step differs between directions.
+
+Two derivatives describe a point. The **gradient** is zero at a minimum. The **Hessian**, the matrix of second derivatives, gives the curvature: all its eigenvalues are positive at a (non-degenerate) minimum, and their signs are mixed at a saddle.
+
+### Conditioning, or why scaling matters
+
+For the calibration problem with MSE, the Hessian is:
+
+```
+H = (2/n) [sum x²  sum x]   [7 3]
+          [sum x   n    ] = [3 2]        eigenvalues 8.41 and 0.59
+```
+
+The bowl is 14 times more curved in one direction than in the other: a long, narrow valley. This ratio is the **condition number**, and a large one makes gradient descent slow.
+
+Subtracting the mean, 1.5, from `x` is enough to fix it:
+
+```
+H = [2.5 0]
+    [0   2]        condition number 1.25: an almost round bowl
+```
+
+Standardizing the inputs does this for every feature at once. Batch and layer normalization apply a similar idea inside the network.
+
+### Overfitting and regularization
+
+A model **underfits** when it's too simple: bad on the training data and on new data. It **overfits** when it memorizes: good on the training data only. Regularization trades some training error for less overfitting:
+
+| Method | What it does | Effect |
+|---|---|---|
+| L2, weight decay | Adds `λ sum w²` | Shrinks all the weights |
+| L1 | Adds `λ sum abs(w)` | Sets some weights to exactly 0: selects features |
+| Early stopping | Stops when the validation loss rises | Free, use it by default |
+| Dropout | Disables random neurons during training | Prevents them from relying on each other |
+| More data, augmentation | Adds varied examples | Usually the most effective |
+
+On the calibration problem with centered `x`, the sum of squared errors is lowest at `w = 9.8 / 5 = 1.96`. With an L2 penalty `λ = 1` it becomes `9.8 / (5 + 1) = 1.63`: pulled toward 0. Don't penalize the bias `b`, and choose `λ` on the validation set.
+
+### Solving without gradient descent
+
+- **Closed form:** least squares (section 2). Exact, and fast up to a few thousand features.
+- **Newton's method:** `w = w - inv(H) @ gradient`. It uses the curvature, so it needs very few steps, but the Hessian of a million parameters has 10¹² entries.
+- **No gradient:** grid search, random search, Bayesian optimization. Right for a handful of hyperparameters.
+
+For anything larger: gradient descent.
 
 ---
 

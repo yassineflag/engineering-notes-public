@@ -17,6 +17,7 @@ The math needed to read, train and debug a machine learning model: linear algebr
 - [1. Where the math shows up](#1-where-the-math-shows-up)
 - [2. Linear algebra](#2-linear-algebra)
 - [3. Calculus](#3-calculus)
+- [4. Probability](#4-probability)
 
 ## 1. Where the math shows up
 
@@ -269,6 +270,94 @@ def numeric_grad(f, w, h=1e-5):
 ```
 
 Compare with `norm(a - b) / (norm(a) + norm(b))`: below 1e-6 is good, above 1e-3 is a bug. Use float64: in float32 the subtraction loses most of the digits (section 9).
+
+## 4. Probability
+
+### The rules
+
+| Rule | Formula | In words |
+|---|---|---|
+| Complement | `P(not A) = 1 - P(A)` | It happens or it doesn't |
+| Conditional | `P(A\|B) = P(A and B) / P(B)` | Chance of A once B is known |
+| Product | `P(A and B) = P(A\|B) P(B)` | Both |
+| Independence | `P(A and B) = P(A) P(B)` | B says nothing about A |
+| Total | `P(B) = P(B\|A) P(A) + P(B\|not A) P(not A)` | All the ways to reach B |
+| Bayes | `P(A\|B) = P(B\|A) P(A) / P(B)` | Reverses a conditional |
+
+### Bayes: why a good detector raises false alarms
+
+A model detects motor faults. It catches 95% of the faults and raises a false alarm on 5% of healthy motors; 1% of motors are faulty. It raises an alarm: how likely is a fault?
+
+```
+P(fault | alarm) = 0.95 * 0.01 / (0.95 * 0.01 + 0.05 * 0.99)
+                 = 0.0095 / 0.0590
+                 = 16%
+```
+
+Five alarms out of six are false. Faults are so rare that 5% of the many healthy motors outnumber 95% of the few faulty ones. Ignoring this **base rate** is the most common mistake when a detector moves from a balanced dataset to the field.
+
+Requiring a second alarm raises the probability to 78%, if the two errors are independent. Two readings taken 10 ms apart on the same motor are not.
+
+### Expectation and variance
+
+The **expectation** `E[X]` is the long-run average. The **variance** is the average squared distance to it, and the **standard deviation** its square root, in the same unit as `X`.
+
+```
+E[a X + b]   = a E[X] + b
+Var(a X + b) = a² Var(X)
+Var(X + Y)   = Var(X) + Var(Y)       if X and Y are independent
+Var(mean of n independent samples) = Var(X) / n
+```
+
+The last line has consequences everywhere. Averaging 16 independent ADC readings divides the noise by 4, and a batch 4 times larger makes the gradient only 2 times less noisy (section 7).
+
+### Distributions worth knowing
+
+| Distribution | Models | Mean | Variance |
+|---|---|---|---|
+| Bernoulli(p) | One yes or no | `p` | `p(1-p)` |
+| Binomial(n, p) | Number of yes in `n` tries | `np` | `np(1-p)` |
+| Categorical | One class among several: the output of a softmax | | |
+| Uniform(a, b) | Rounding error, random initialization | `(a+b)/2` | `(b-a)²/12` |
+| Normal(μ, σ²) | Sums of many small effects, sensor noise | `μ` | `σ²` |
+| Poisson(λ) | Events per interval: packets, failures | `λ` | `λ` |
+
+For a **normal** distribution, 68% of the values fall within 1σ of the mean, 95% within 2σ and 99.7% within 3σ. Averages of many independent samples tend toward it whatever they started from (**central limit theorem**). Real sensor data often has more extreme values than it predicts: plot a histogram before trusting a 3σ threshold.
+
+### From scores to probabilities
+
+A classifier outputs raw scores, the **logits**. Two functions turn them into probabilities:
+
+```
+sigmoid(z)    = 1 / (1 + e^-z)            two classes
+softmax(z)_i  = e^z_i / sum of all e^z_j  several classes
+
+softmax([2, 1, 0]) = [0.67, 0.24, 0.09]
+```
+
+They are positive and add up to 1, which doesn't make them **calibrated**. A network that says 0.99 may be right only 85% of the time. Check on validation data before using the value as a threshold.
+
+### Entropy and cross-entropy
+
+**Entropy** measures uncertainty, and **cross-entropy** how badly a prediction `q` describes the truth `p`:
+
+```
+H(p)       = - sum p ln p
+H(p, q)    = - sum p ln q
+KL(p || q) = H(p, q) - H(p)      extra cost of believing q: 0 only if q = p
+```
+
+When the truth is a single class, cross-entropy reduces to **minus the log of the probability given to the right class**. This is the loss of nearly every classifier and language model:
+
+| Probability given to the right class | Loss |
+|---|---|
+| 0.99 | 0.01 |
+| 0.7 | 0.36 |
+| 0.5 | 0.69 |
+| 0.1 | 2.30 |
+| 0.01 | 4.61 |
+
+Being confidently wrong is expensive. It also gives a sanity check: an untrained classifier with `k` classes should start near `ln k`, so 2.30 for 10 classes. A very different first value points to a bug.
 
 ---
 

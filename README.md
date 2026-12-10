@@ -19,6 +19,7 @@ Every note aims to be practical, so you'll find configs and commands you can reu
 
 ## Latest notes
 
+- [Math Foundations for Machine Learning](ai/math-foundations/math-foundations_v1_2026-12-10.md)
 - [Proprietary ISM Radios for Embedded Linux Engineers](wireless-protocols-and-connectivity/proprietary-ism-radios/proprietary-ism-radios_v1.1_2026-12-07.md) (overview)
 - [Nordic nRF24L01+ and Enhanced ShockBurst on Linux](wireless-protocols-and-connectivity/proprietary-ism-radios/nrf24-esb/nrf24-esb_v1_2026-12-07.md)
 - [Z-Wave on Linux](wireless-protocols-and-connectivity/proprietary-ism-radios/z-wave/z-wave_v1_2026-12-07.md)

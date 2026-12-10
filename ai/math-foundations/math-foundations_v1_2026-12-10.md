@@ -18,6 +18,7 @@ The math needed to read, train and debug a machine learning model: linear algebr
 - [2. Linear algebra](#2-linear-algebra)
 - [3. Calculus](#3-calculus)
 - [4. Probability](#4-probability)
+- [5. Statistics](#5-statistics)
 
 ## 1. Where the math shows up
 
@@ -358,6 +359,119 @@ When the truth is a single class, cross-entropy reduces to **minus the log of th
 | 0.01 | 4.61 |
 
 Being confidently wrong is expensive. It also gives a sanity check: an untrained classifier with `k` classes should start near `ln k`, so 2.30 for 10 classes. A very different first value points to a bug.
+
+## 5. Statistics
+
+Probability goes from a known model to the data. Statistics goes the other way: from limited data to a conclusion, with an idea of how wrong it may be.
+
+### Describing data
+
+For `[2, 4, 4, 4, 5, 5, 7, 9]`:
+
+| Measure | Value | Notes |
+|---|---|---|
+| Mean | 5 | One outlier can drag it away |
+| Median | 4.5 | Middle value, resists outliers |
+| Variance, divided by `n` | 4 | NumPy's default |
+| Variance, divided by `n - 1` | 4.57 | Estimate for the whole population: `np.var(x, ddof=1)` |
+| Standard deviation | 2, or 2.14 with `n - 1` | pandas uses `n - 1` by default, NumPy `n` |
+
+On a microcontroller, **Welford's algorithm** keeps a running mean and variance without storing the samples:
+
+```c
+static uint32_t n;
+static float mean, m2;
+
+void stats_update(float x)
+{
+    n++;
+    float d = x - mean;
+    mean += d / n;
+    m2 += d * (x - mean);
+}
+
+float stats_variance(void) { return n > 1 ? m2 / (n - 1) : 0.0f; }
+```
+
+### Covariance and correlation
+
+**Covariance** says whether two variables move together. **Correlation** is the same scaled to between -1 and 1. It has three limits: it only sees straight-line relations, a single outlier can create or hide it, and it doesn't show which variable causes the other, if either does.
+
+### Standardization
+
+Features with different scales slow training down (section 7) and distort distances and PCA. Standardizing gives each a mean of 0 and a standard deviation of 1:
+
+```python
+mu, sd = X_train.mean(axis=0), X_train.std(axis=0)
+X_train = (X_train - mu) / sd
+X_test  = (X_test - mu) / sd        # the training values, not the test ones
+```
+
+`mu` and `sd` are part of the model: the firmware has to apply exactly the same ones.
+
+### Train, validation, test
+
+| Set | Used to | Looked at |
+|---|---|---|
+| Training | Fit the weights | All the time |
+| Validation | Choose the model, the learning rate, the threshold | Often |
+| Test | Report the final result | Once |
+
+**Leakage** is test information reaching the training. The result looks excellent and collapses in the field. The usual causes:
+- Standardizing or selecting features on the whole dataset before splitting.
+- Shuffling overlapping windows of one recording: neighbors end up on both sides. Split by recording, device or person.
+- Training on the future of a time series. Split by date.
+- Duplicates, or a column that gives the answer away.
+
+### Metrics for rare events
+
+The fault detector of section 4, on 10,000 motors of which 100 are faulty:
+
+| | Alarm | No alarm |
+|---|---|---|
+| **Faulty** | 95 (true positives) | 5 (false negatives) |
+| **Healthy** | 495 (false positives) | 9,405 (true negatives) |
+
+| Metric | Formula | Value |
+|---|---|---|
+| Accuracy | `(TP + TN) / all` | 95% |
+| Precision: are the alarms right? | `TP / (TP + FP)` | 16% |
+| Recall: are the faults found? | `TP / (TP + FN)` | 95% |
+| F1 | `2 TP / (2 TP + FP + FN)` | 0.28 |
+
+A model that never raises an alarm has an accuracy of **99%**. With rare classes, look at precision and recall, and choose the threshold from what each kind of error costs.
+
+### How sure are we?
+
+A metric measured on a finite test set is an estimate. For an accuracy `a` on `n` independent samples:
+
+```
+standard error = sqrt(a (1 - a) / n)
+95% interval   = a ± 1.96 * standard error
+```
+
+| Accuracy | Test samples | 95% interval |
+|---|---|---|
+| 92% | 200 | 88.2% to 95.8% |
+| 92% | 2,000 | 90.8% to 93.2% |
+
+With 200 samples, 92% against 94% proves nothing. The formula breaks down for small samples and for accuracies close to 0 or 100%.
+
+The **bootstrap** works for any metric: resample the test set with replacement and see how much the result moves.
+
+```python
+rng = np.random.default_rng(0)
+correct = (pred == y_test)                              # one True or False per sample
+boot = rng.choice(correct, size=(2000, len(correct)), replace=True).mean(axis=1)
+low, high = np.percentile(boot, [2.5, 97.5])
+```
+
+### Comparing two models
+
+A **p-value** is the probability of a difference at least this large if the models were in fact equal. It is not the probability that they are equal.
+- Compare both models on the same samples, and look at the ones where they disagree (McNemar's test).
+- Train each one with several random seeds: the spread between seeds is often larger than the improvement.
+- Trying many variants finds lucky ones: with 20 useless ideas tested at the 5% level, the chance that at least one looks good is `1 - 0.95^20 = 64%`.
 
 ---
 

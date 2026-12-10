@@ -15,6 +15,7 @@ The math needed to read, train and debug a machine learning model: linear algebr
 ## Table of contents
 
 - [1. Where the math shows up](#1-where-the-math-shows-up)
+- [2. Linear algebra](#2-linear-algebra)
 
 ## 1. Where the math shows up
 
@@ -43,6 +44,147 @@ A model is a function with adjustable numbers, its **parameters**. Training look
 | Reference `y` | 1.1 | 2.9 | 5.1 | 6.9 |
 
 The model is a line, `p = w·x + b`, with two parameters. The best ones are `w = 1.96` and `b = 1.06`. Section 2 finds them by solving a linear system, section 7 by gradient descent. A neural network does the same thing with millions of parameters, and no formula for the answer.
+
+## 2. Linear algebra
+
+### Vectors and the dot product
+
+A **vector** is a list of numbers: a sensor sample, the pixels of an image, the embedding of a word. The **dot product** multiplies two vectors element by element and adds everything up:
+
+```
+a · b = a1*b1 + a2*b2 + ... = norm(a) * norm(b) * cos(angle)
+
+[3, 4] · [4, 3] = 12 + 12 = 24
+```
+
+It measures how much two vectors point the same way: positive if they agree, 0 if they are perpendicular, negative if they oppose. A neuron is a dot product between its inputs and its weights, and so is each output of an FIR filter ([SDR note, section 4](../../hardware/sdr/sdr_v1.1_2026-12-08.md#4-filters-decimation-and-resampling)).
+
+**Cosine similarity** removes the lengths and keeps the angle: `24 / (5 * 5) = 0.96`, nearly the same direction. It's how embeddings are compared in a semantic search.
+
+### Norms
+
+A **norm** is the size of a vector:
+
+| Norm | Formula | For `[3, 4]` | Where it's used |
+|---|---|---|---|
+| L1 | Sum of absolute values | 7 | Regularization that sets weights to 0 (section 6) |
+| L2 | Square root of the sum of squares | 5 | Distances, weight decay, gradient clipping |
+| L∞ | Largest absolute value | 4 | Worst-case error |
+
+### Matrices and shapes
+
+A **matrix** is a grid of numbers, and also a function: multiplying by it turns a vector into another vector. Each output is the dot product of a row with the input:
+
+```
+[1 2]   [5]   [1*5 + 2*6]   [17]
+[3 4] @ [6] = [3*5 + 4*6] = [39]
+```
+
+**Shapes decide everything.** In `A @ B` the inner sizes must match, and the outer sizes give the result:
+
+```
+(n, d) @ (d, k) -> (n, k)
+```
+
+A dense layer with 128 inputs and 64 outputs, on a batch of 32 samples:
+
+```
+X (32, 128) @ W (128, 64) + b (64,) -> (32, 64)
+```
+
+It has `128*64 + 64 = 8256` parameters: 33 KB in float32.
+
+Three rules to remember:
+- Order matters: `A @ B` is not `B @ A`.
+- Transposing reverses a product: `(A @ B)ᵀ = Bᵀ @ Aᵀ`.
+- Stacking linear layers is pointless without a nonlinearity (ReLU and others) between them: `W2 @ (W1 @ x)` is the single matrix `(W2 @ W1) @ x`.
+
+### NumPy and the broadcasting trap
+
+```python
+import numpy as np
+
+a = np.array([3., 4.])
+b = np.array([4., 3.])
+a @ b                        # -> 24.0       dot product
+a * b                        # -> [12. 12.]  element by element
+np.linalg.norm(a)            # -> 5.0
+
+A = np.array([[1., 2.], [3., 4.]])
+A @ np.array([5., 6.])       # -> [17. 39.]
+A.T                          # transpose
+A.sum(axis=0)                # -> [4. 6.]    one value per column
+```
+
+NumPy **broadcasts** arrays of different shapes: it stretches the dimensions of size 1. That is handy, and the source of a classic silent bug:
+
+```python
+p = np.zeros((100, 1))       # predictions, as a column
+y = np.zeros(100)            # targets, as a flat array
+(p - y).shape                # -> (100, 100), not (100,)
+```
+
+The loss computed from it is a plausible number, and wrong. Check shapes with an `assert`:
+
+```python
+assert p.shape == y.shape, (p.shape, y.shape)
+```
+
+### Linear systems and least squares
+
+With a column of ones for `b`, the calibration problem becomes `A @ [w, b] = y`:
+
+```
+[0 1]           [1.1]
+[1 1]   [w]     [2.9]
+[2 1] @ [b]  =  [5.1]
+[3 1]           [6.9]
+```
+
+Four equations and two unknowns: no line goes through all four points. **Least squares** takes the closest one, given by the **normal equations**:
+
+```
+(Aᵀ A) [w, b] = Aᵀ y
+
+[14 6]   [w]   [33.8]
+[ 6 4] @ [b] = [16.0]      ->  w = 1.96, b = 1.06
+```
+
+```python
+x = np.array([0., 1., 2., 3.])
+y = np.array([1.1, 2.9, 5.1, 6.9])
+A = np.column_stack([x, np.ones_like(x)])
+w, b = np.linalg.lstsq(A, y, rcond=None)[0]
+```
+
+Use `lstsq` or `solve`, not `np.linalg.inv`: computing the inverse is slower and less accurate.
+
+### Rank, eigenvectors and SVD
+
+The **rank** of a matrix is its number of independent columns. If one feature is a combination of others (a temperature in °C and the same in °F, plus the column of ones), the rank is too low, `AᵀA` has no inverse, and many weights fit equally well.
+
+An **eigenvector** of a square matrix only gets stretched by it. The stretch is its **eigenvalue**:
+
+```
+[3 1]   [1]   [4]                        [3 1]   [ 1]   [ 2]
+[1 3] @ [1] = [4]  (eigenvalue 4)        [1 3] @ [-1] = [-2]  (eigenvalue 2)
+```
+
+The **SVD** (singular value decomposition) does the same for any matrix, square or not: `A = U S Vᵀ`, where the singular values in `S` rank directions from most to least important. Keeping only the largest ones gives a smaller matrix that is nearly the same. A 512 × 512 layer approximated at rank 16 goes from 262,144 numbers to `2 * 512 * 16 = 16,384`. LoRA fine-tuning trains its weight updates in that form.
+
+### PCA
+
+**PCA** (principal component analysis) finds the directions along which the data varies most, and drops the rest. They are the eigenvectors of the covariance matrix, and each eigenvalue is the variance in its direction. If the covariance is the matrix above, the direction `[1, 1]` holds `4 / (4 + 2) = 67%` of the variance.
+
+```python
+def pca(X, k):
+    Xc = X - X.mean(axis=0)                           # centering is mandatory
+    U, S, Vt = np.linalg.svd(Xc, full_matrices=False)
+    explained = S**2 / np.sum(S**2)                   # share of variance per component
+    return Xc @ Vt[:k].T, explained[:k]               # (n, k)
+```
+
+Standardize first if the features have different units, or the one with the biggest numbers wins.
 
 ---
 

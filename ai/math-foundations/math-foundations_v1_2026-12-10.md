@@ -21,6 +21,10 @@ The math needed to read, train and debug a machine learning model: linear algebr
 - [5. Statistics](#5-statistics)
 - [6. Optimization](#6-optimization)
 - [7. Gradient descent](#7-gradient-descent)
+- [8. Worked example: logistic regression from scratch](#8-worked-example-logistic-regression-from-scratch)
+- [9. Numerical pitfalls](#9-numerical-pitfalls)
+- [10. Cheat sheet](#10-cheat-sheet)
+- [References](#references)
 
 ## 1. Where the math shows up
 
@@ -665,6 +669,192 @@ Starting points, to be tuned:
 | Validation far better than expected | Leakage (section 5) | Check the split |
 
 The best first test for any training code is to **overfit one batch**. Train on 10 samples without regularization: the loss must go almost to 0. If it doesn't, the bug is in the code, not in the data or the settings.
+
+## 8. Worked example: logistic regression from scratch
+
+A fault detector for motors with two features, vibration and temperature, on synthetic data. It uses every section: matrices (2), the gradient `p - y` (3), cross-entropy (4), the split and the metrics (5), L2 (6), mini-batches (7).
+
+```python
+#!/usr/bin/env python3
+# logreg.py: logistic regression with NumPy only, on synthetic sensor data
+import numpy as np
+
+rng = np.random.default_rng(0)
+
+# Data: 900 healthy motors and 100 faulty ones. Columns: vibration (g), temperature (°C)
+healthy = rng.normal([0.30, 45.0], [0.08, 4.0], size=(900, 2))
+faulty  = rng.normal([0.50, 55.0], [0.12, 5.0], size=(100, 2))
+X = np.vstack([healthy, faulty])
+y = np.concatenate([np.zeros(900), np.ones(100)])
+
+# Shuffle, then split 600 / 200 / 200
+order = rng.permutation(len(X))
+X, y = X[order], y[order]
+X_train, X_val, X_test = X[:600], X[600:800], X[800:]
+y_train, y_val, y_test = y[:600], y[600:800], y[800:]
+
+# Standardize with the training statistics
+mu, sd = X_train.mean(axis=0), X_train.std(axis=0)
+X_train, X_val, X_test = [(A - mu) / sd for A in (X_train, X_val, X_test)]
+
+def sigmoid(z):
+    return 1 / (1 + np.exp(-z))
+
+def loss_and_grad(w, b, X, y, lam):
+    z = X @ w + b                                       # (n,)
+    loss = np.mean(np.logaddexp(0, z) - y * z)          # cross-entropy from the logits
+    loss += 0.5 * lam * (w @ w)                         # L2
+    e = sigmoid(z) - y                                  # dL/dz = p - y
+    return loss, X.T @ e / len(y) + lam * w, e.mean()
+
+# Mini-batch gradient descent
+w, b = np.zeros(2), 0.0
+lr, lam, batch = 0.1, 1e-3, 32
+for epoch in range(50):
+    order = rng.permutation(len(X_train))
+    for i in range(0, len(order), batch):
+        idx = order[i:i + batch]
+        _, gw, gb = loss_and_grad(w, b, X_train[idx], y_train[idx], lam)
+        w -= lr * gw
+        b -= lr * gb
+    if epoch % 10 == 0:
+        print(epoch,
+              loss_and_grad(w, b, X_train, y_train, 0)[0],
+              loss_and_grad(w, b, X_val, y_val, 0)[0])
+
+def precision_recall(X, y, threshold):
+    alarm = sigmoid(X @ w + b) >= threshold
+    tp = np.sum(alarm & (y == 1))
+    fp = np.sum(alarm & (y == 0))
+    fn = np.sum(~alarm & (y == 1))
+    return tp / max(tp + fp, 1), tp / max(tp + fn, 1)
+
+# Choose the threshold on validation, report on test once
+for t in (0.2, 0.3, 0.5, 0.7):
+    print("threshold", t, "precision, recall:", precision_recall(X_val, y_val, t))
+
+print("test:", precision_recall(X_test, y_test, 0.3))
+print("weights:", w, "bias:", b)
+```
+
+What to notice:
+- **The loss starts at `ln 2 = 0.693`**, since weights of 0 give a probability of 0.5 everywhere. Anything else on the first batch is a bug.
+- **The weights can be read.** The features are standardized, so a larger weight means a feature that counts more.
+- **The test set is small:** about 20 faulty motors. Missing one more moves the recall by 5 points.
+
+**Deploying it.** On a microcontroller, the whole model is a dot product. The sigmoid isn't needed either: `p >= 0.3` is the same test as `z >= ln(0.3 / 0.7) = -0.847`.
+
+```c
+/* mu, sd, w and b come from the training script */
+bool motor_fault(float vibration, float temperature)
+{
+    float z = w[0] * (vibration   - mu[0]) / sd[0]
+            + w[1] * (temperature - mu[1]) / sd[1]
+            + b;
+    return z >= -0.847f;
+}
+```
+
+**To go further:** replace `gw` with `numeric_grad` (section 3) and compare, remove the standardization and watch the training struggle, or add momentum.
+
+## 9. Numerical pitfalls
+
+Math has infinite precision, and hardware doesn't:
+
+| Type | Bytes | Decimal digits | Largest value |
+|---|---|---|---|
+| float64 | 8 | 15 to 16 | 1.8e308 |
+| float32 | 4 | 7 | 3.4e38 |
+| bfloat16 | 2 | 2 to 3 | 3.4e38 |
+| float16 | 2 | 3 to 4 | 65,504 |
+| int8 | 1 | | 127 |
+
+| Pitfall | Example | Fix |
+|---|---|---|
+| Overflow in the softmax | `e^100` overflows float32 | Subtract the largest logit first: the result is the same |
+| `ln(0)` | A probability rounds to 0: infinite loss | Compute the loss from the logits (`BCEWithLogitsLoss`, `CrossEntropyLoss` in PyTorch) |
+| Softmax applied twice | PyTorch's `CrossEntropyLoss` already includes it | Give it the logits |
+| Product of many probabilities | `0.1^400` underflows to 0 | Add the logarithms |
+| Subtracting close numbers | Few correct digits left | Rewrite the formula, or use float64 |
+| Comparing floats | `0.1 + 0.2 == 0.3` is false | `np.isclose(a, b)` |
+| Division by a zero variance | A constant feature: NaN | Drop it, or add a small ε |
+
+```python
+def softmax(z):                                     # z: (n, k) logits
+    z = z - z.max(axis=1, keepdims=True)
+    e = np.exp(z)
+    return e / e.sum(axis=1, keepdims=True)
+```
+
+**Quantization** stores weights as int8, four times smaller than float32, and runs on integer units or an NPU:
+
+```
+q = round(x / scale) + zero_point        x ≈ (q - zero_point) * scale
+```
+
+For weights between -1 and 1, `scale = 1/127` and the error is at most half a step, 0.004. One outlier at 10 forces `scale = 10/127`, and all the other weights lose precision: this is why tools use one scale per channel and clip extreme values. Sum the products in int32, because `127 * 127` already exceeds int8.
+
+## 10. Cheat sheet
+
+**Formulas:**
+
+| Name | Formula |
+|---|---|
+| Dense layer | `Z = X @ W + b`, `(n, d) @ (d, k) -> (n, k)` |
+| Its gradients | `dW = Xᵀ @ G`, `db = sum of G over rows`, `dX = G @ Wᵀ` |
+| Least squares | `(Aᵀ A) w = Aᵀ y` |
+| Chain rule | `dy/dx = dy/dg * dg/dx` |
+| Bayes | `P(A\|B) = P(B\|A) P(A) / P(B)` |
+| Softmax | `e^z_i / sum e^z_j` |
+| Cross-entropy | `-ln p[right class]`, gradient on the logits `p - y` |
+| Standardization | `(x - mean) / std`, from the training set |
+| Standard error of an accuracy | `sqrt(a (1 - a) / n)` |
+| Gradient descent | `w = w - lr * g` |
+
+**Values to remember:**
+
+| Value | Meaning |
+|---|---|
+| `ln 2 = 0.69`, `ln 10 = 2.30` | Loss of an untrained classifier with 2 and 10 classes |
+| 0.25 | Largest slope of the sigmoid |
+| 68, 95, 99.7% | Normal distribution within 1, 2, 3σ |
+| `sqrt(n)` | Noise reduction from averaging `n` independent samples |
+| 1e-3 | Adam's default learning rate |
+
+**NumPy:**
+
+| Task | Code |
+|---|---|
+| Solve `A w = y`, square | `np.linalg.solve(A, y)` |
+| Least squares | `np.linalg.lstsq(A, y, rcond=None)[0]` |
+| Eigenvalues, symmetric matrix | `np.linalg.eigh(S)` |
+| SVD | `np.linalg.svd(X, full_matrices=False)` |
+| Covariance of the columns | `np.cov(X, rowvar=False)` |
+| Correlation of the columns | `np.corrcoef(X, rowvar=False)` |
+| `ln(1 + e^z)` without overflow | `np.logaddexp(0, z)` |
+| Reproducible random numbers | `rng = np.random.default_rng(0)` |
+
+## References
+
+Books, free online:
+
+- Marc Peter Deisenroth, A. Aldo Faisal, Cheng Soon Ong, *Mathematics for Machine Learning*: https://mml-book.github.io. The closest to this note, with the proofs.
+- Stephen Boyd, Lieven Vandenberghe, *Introduction to Applied Linear Algebra*: https://web.stanford.edu/~boyd/vmls/
+- Stephen Boyd, Lieven Vandenberghe, *Convex Optimization*: https://web.stanford.edu/~boyd/cvxbook/
+- Gareth James, Daniela Witten, Trevor Hastie, Robert Tibshirani, *An Introduction to Statistical Learning*: https://www.statlearning.com
+- Ian Goodfellow, Yoshua Bengio, Aaron Courville, *Deep Learning*: https://www.deeplearningbook.org. Chapters 2 to 4 and 8.
+
+Videos and articles:
+
+- 3Blue1Brown, *Essence of Linear Algebra*, *Essence of Calculus* and *Neural Networks*: https://www.3blue1brown.com
+- Terence Parr, Jeremy Howard, *The Matrix Calculus You Need for Deep Learning*: https://explained.ai/matrix-calculus/
+
+Papers and documentation:
+
+- Diederik P. Kingma, Jimmy Ba, *Adam: A Method for Stochastic Optimization*: https://arxiv.org/abs/1412.6980
+- Ilya Loshchilov, Frank Hutter, *Decoupled Weight Decay Regularization* (AdamW): https://arxiv.org/abs/1711.05101
+- Atılım Güneş Baydin et al., *Automatic Differentiation in Machine Learning: a Survey*: https://arxiv.org/abs/1502.05767
+- NumPy, *Linear algebra*: https://numpy.org/doc/stable/reference/routines.linalg.html
 
 ---
 

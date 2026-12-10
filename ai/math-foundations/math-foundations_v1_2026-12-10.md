@@ -16,6 +16,7 @@ The math needed to read, train and debug a machine learning model: linear algebr
 
 - [1. Where the math shows up](#1-where-the-math-shows-up)
 - [2. Linear algebra](#2-linear-algebra)
+- [3. Calculus](#3-calculus)
 
 ## 1. Where the math shows up
 
@@ -185,6 +186,89 @@ def pca(X, k):
 ```
 
 Standardize first if the features have different units, or the one with the biggest numbers wins.
+
+## 3. Calculus
+
+### Derivatives
+
+The **derivative** of `f` is its slope: how much the output changes for a small change of the input. If `f'(x) = 3`, raising `x` by 0.01 raises `f` by about 0.03.
+
+| Function | Derivative | Seen in |
+|---|---|---|
+| `x^n` | `n x^(n-1)` | Squared error |
+| `e^x` | `e^x` | Softmax |
+| `ln x` | `1/x` | Cross-entropy |
+| Sigmoid `s(x) = 1/(1 + e^-x)` | `s(x) (1 - s(x))`, at most 0.25 | Binary classification |
+| `tanh x` | `1 - tanh²x`, at most 1 | Recurrent networks |
+| ReLU `max(0, x)` | 0 if `x < 0`, 1 if `x > 0` | Most hidden layers |
+
+### Gradients
+
+With several inputs, a **partial derivative** moves one and freezes the others. The **gradient** collects them in a vector:
+
+```
+f(x, y) = x² + 3xy
+gradient = [2x + 3y, 3x]        at (1, 2): [8, 3]
+```
+
+The gradient points in the direction of **steepest increase**, so going the opposite way decreases `f` the fastest. From (1, 2), where `f = 7`, a step of `-0.01 * [8, 3]` leads to (0.92, 1.97), where `f = 6.28`. That one step is gradient descent.
+
+### The chain rule
+
+When functions are nested, their derivatives multiply:
+
+```
+y = f(g(x))     dy/dx = f'(g(x)) * g'(x)
+```
+
+A network is a long chain of nested functions, so its gradient is a long product. This explains **vanishing gradients**: through ten sigmoid layers, the activations alone scale the gradient by at most `0.25^10`, about 1e-6, and the first layers stop learning. ReLU, whose slope is 1, normalization layers and residual connections are the usual answers.
+
+### Backpropagation by hand
+
+**Backpropagation** is the chain rule applied from the loss back to the weights, reusing each result. One neuron, with input `x = 2`, weights `w = 0.5` and `b = -1`, and target `y = 1`:
+
+```
+Forward                                  Backward
+z = w*x + b  = 0                         dL/dp = -1/p           = -2
+p = s(z)     = 0.5                       dL/dz = dL/dp * p(1-p) = -2 * 0.25 = -0.5
+L = -ln(p)   = 0.693                     dL/dw = dL/dz * x      = -1
+                                         dL/db = dL/dz * 1      = -0.5
+```
+
+Both gradients are negative, so both weights must go up. With a learning rate of 0.1 they become `w = 0.6` and `b = -0.95`. The new output is `s(0.25) = 0.562`, the loss falls to 0.576, and the neuron has learned a little.
+
+`dL/dz = -0.5` is also `p - y`. This is no accident: with a sigmoid or softmax followed by cross-entropy, the gradient always simplifies to **prediction minus target**.
+
+### Gradients of a layer
+
+For `Z = X @ W + b`, if `G` is the gradient of the loss with respect to `Z`:
+
+| Gradient of the loss with respect to | Formula | Shape |
+|---|---|---|
+| `W` | `Xᵀ @ G` | `(d, k)` |
+| `b` | Sum of `G` over the rows | `(k,)` |
+| `X`, passed to the previous layer | `G @ Wᵀ` | `(n, d)` |
+
+A gradient always has the shape of the thing it's the gradient of. When in doubt, only one arrangement of the product gives the right shape.
+
+Frameworks (PyTorch, JAX, TensorFlow) do this with **automatic differentiation** in reverse mode. One backward pass gives the gradient of every parameter for a few times the cost of the forward pass, but it has to keep the intermediate results. That's why training needs much more memory than inference, and why a microcontroller that runs a model often can't train it.
+
+### Checking a gradient
+
+A hand-written gradient can be checked against finite differences:
+
+```python
+def numeric_grad(f, w, h=1e-5):
+    """Gradient of the scalar function f at w (a float64 array)."""
+    g = np.zeros_like(w)
+    for i in range(w.size):
+        d = np.zeros_like(w)
+        d.flat[i] = h
+        g.flat[i] = (f(w + d) - f(w - d)) / (2 * h)
+    return g
+```
+
+Compare with `norm(a - b) / (norm(a) + norm(b))`: below 1e-6 is good, above 1e-3 is a bug. Use float64: in float32 the subtraction loses most of the digits (section 9).
 
 ---
 
